@@ -29,6 +29,14 @@ enum Commands {
     Apply(Selection),
     /// Fail if any selected requirement is unsatisfied
     Status(Selection),
+    /// Fast-forward configuration, upgrade all packages in selected managers, apply and verify
+    Update {
+        #[command(flatten)]
+        selection: Selection,
+        /// Skip Git synchronization, using current files as-is
+        #[arg(long)]
+        no_sync: bool,
+    },
 }
 
 #[derive(Args)]
@@ -62,6 +70,7 @@ fn execute(cli: Cli) -> anyhow::Result<bool> {
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),
         Commands::Apply(sel) => (Action::Apply, sel),
         Commands::Status(sel) => (Action::Status, sel),
+        Commands::Update { no_sync, selection } => (Action::Update { no_sync }, selection),
     };
     run(
         Platform::detect()?,

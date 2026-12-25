@@ -154,6 +154,8 @@ fn simulated_host() {
         "plan" => Action::Plan { diff: true },
         "apply" => Action::Apply,
         "status" => Action::Status,
+        "update" => Action::Update { no_sync: false },
+        "no-sync" => Action::Update { no_sync: true },
         _ => panic!(),
     };
     match makeitso::run(platform, None, None, action, false) {
@@ -697,5 +699,87 @@ fn refuse_symlink_inputs_and_special_files_before_packages() {
     symlink("ignored.toml", h.repo.join("other.toml")).unwrap();
     h.put("dot files/makeitso.toml", "include=['other.toml']");
     assert!(h.simulated("mac", "apply", 1).1.contains("symlink"));
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn update_preflights_and_no_sync_bypasses_git() {
+    let h = Home::new();
+    h.stub(
+        "brew",
+        r#"case "$1" in
+        list) /bin/cat "$HOME/installed" ;;
+        update|upgrade) echo "$*" >> "$HOME/events" ;;
+        *) exit 42 ;;
+    esac"#,
+    );
+    h.put(
+        "dot files/makeitso.toml",
+        "[packages]\nalpha='latest'\n[[files]]\nsource='extras/skill'\ntarget='~/out'\nmode='link'",
+    );
+    h.put("out", "user content");
+    h.simulated("mac", "update", 1);
+    assert_eq!(h.read("events"), "");
+    fs::remove_file(h.root.join("out")).unwrap();
+    h.simulated("mac", "update", 0);
+    assert_eq!(h.read("events"), "update\nupgrade\n");
+    h.put("dot files/.git", "gitdir: absent");
+    assert!(
+        h.simulated("mac", "update", 1)
+            .1
+            .contains("Git is required")
+    );
+    h.simulated("mac", "no-sync", 0);
+    assert_eq!(h.read("events"), "update\nupgrade\nupdate\nupgrade\n");
+}
+
+#[test]
+fn update_deploys_fetched_manifest_on_first_run() {
+    let h = Home::new();
+    // Keep real Git restricted to a temporary publisher and clone.
+    symlink("/usr/bin/git", h.bin.join("git")).unwrap();
+    let git = |cwd: &str, args: &[&str]| {
+        checked(
+            h.cmd(Command::new("/usr/bin/git"))
+                .current_dir(h.root.join(cwd))
+                .args([
+                    "-c",
+                    "user.name=Example",
+                    "-c",
+                    "user.email=user@example.org",
+                ])
+                .args(args)
+                .output()
+                .unwrap(),
+            0,
+        );
+    };
+    git(
+        ".",
+        &["init", "-q", "--bare", "--initial-branch=main", "remote"],
+    );
+    git(".", &["clone", "-q", "remote", "publisher"]);
+    h.put("publisher/makeitso.toml", "# initial");
+    let push = || {
+        git("publisher", &["add", "."]);
+        git("publisher", &["commit", "-qm", "publish"]);
+        git("publisher", &["push", "-qu", "origin", "main"]);
+    };
+    push();
+    fs::rename(&h.repo, h.root.join("unused")).unwrap();
+    git(".", &["clone", "-q", "remote", "dot files"]);
+    h.put("publisher/makeitso.toml", "include=['part.toml']");
+    h.put(
+        "publisher/part.toml",
+        "[[files]]\nmode='link'\nsource='new-file'\ntarget='~/out'",
+    );
+    h.put("publisher/new-file", "updated");
+    push();
+    h.simulated("mac", "no-sync", 0);
+    assert!(!h.root.join("out").exists());
+    let log = h.simulated("mac", "update", 0).0;
+    assert!(log.contains("sync ") && log.contains(" -> "));
+    assert_eq!(h.read("out"), "updated");
+    h.simulated("mac", "status", 0);
     assert_eq!(h.read("events"), "");
 }

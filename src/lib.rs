@@ -8,6 +8,7 @@ mod model;
 mod packages;
 mod process;
 mod source;
+mod sync;
 
 use anyhow::{Context, Result, bail, ensure};
 use catalog::Deployment;
@@ -23,6 +24,7 @@ pub enum Scope {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Update { no_sync: bool },
     Plan { diff: bool },
     Status,
     Apply,
@@ -79,14 +81,18 @@ pub fn run(
     action: Action,
     verbose: bool,
 ) -> Result<bool> {
-    let writes = action == Action::Apply;
+    let update = matches!(action, Action::Update { .. });
+    let writes = update || action == Action::Apply;
     if writes {
         ensure!(
             !rustix::process::geteuid().is_root(),
-            "run apply as a regular user"
+            "run apply and update as a regular user"
         );
     }
     let path = config::entry(&config::discover(config)?)?;
+    if let Action::Update { no_sync: false } = action {
+        sync::sync(&path).context("configuration synchronization failed")?;
+    }
     let deploy = catalog::resolve(path, platform, only)?;
     let (report, states) = inspect(&deploy, matches!(action, Action::Plan { diff: true }));
     show(&report, verbose, action == Action::Status);
@@ -96,12 +102,24 @@ pub fn run(
         }
         return Ok(false);
     }
-    if !writes || report.clean() {
+    if !writes || (!update && report.clean()) {
         return Ok(action != Action::Status || report.clean());
     }
 
     // No manager or file writer starts until the entire selection has passed.
     let execute = || -> Result<()> {
+        // A manager upgrade is host-wide, even if the manifest requires only one package.
+        if update {
+            if deploy.brew != model::Brew::default() {
+                brew::upgrade().context("upgrading Homebrew")?;
+            }
+            if deploy.dnf != model::Dnf::default() {
+                dnf::upgrade().context("upgrading DNF packages")?;
+            }
+            if deploy.flatpak != model::Flatpaks::default() {
+                flatpak::upgrade().context("upgrading user Flatpaks")?;
+            }
+        }
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
         dnf::apply(&deploy.dnf).context("applying DNF packages")?;
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;

@@ -176,3 +176,8 @@ pub fn apply(b: &Brew) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn upgrade() -> Result<()> {
+    run(brew().arg("update"))?;
+    run(brew().arg("upgrade"))
+}

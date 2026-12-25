@@ -262,3 +262,7 @@ pub fn apply(f: &Dnf) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn upgrade() -> Result<()> {
+    run(dnf().args(["upgrade", "--refresh"]))
+}

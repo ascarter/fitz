@@ -146,3 +146,10 @@ pub fn apply(f: &Flatpaks) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn upgrade() -> Result<()> {
+    if available("flatpak") {
+        run(Command::new("flatpak").args(["update", "--user"]))?;
+    }
+    Ok(())
+}
