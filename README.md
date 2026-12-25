@@ -140,7 +140,10 @@ A Brewfile can execute other code. Bundle checks and installs use
 
 For Fedora, `[dnf]` accepts `packages`, `groups` (without an @ prefix) and
 `copr` arrays. The [desktop example](examples/roles/desktop.toml) demonstrates
-community sources and user Flatpaks. Review publishers and trust settings
+community sources and user Flatpaks. Set `x86_64 = ["some-package"]` under
+`[dnf.packages_by_arch]` for architecture-specific additions. A repository
+`baseurl` may contain the literal `$basearch`, which resolves to the target
+architecture. Review publishers and trust settings
 before enabling sources. Enabling a repository also affects future updates.
 
 | Array of tables | Required fields |

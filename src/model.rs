@@ -41,6 +41,7 @@ pub struct Brew {
 #[serde(default, deny_unknown_fields)]
 pub struct Fedora {
     pub packages: Vec<String>,
+    pub packages_by_arch: BTreeMap<String, Vec<String>>,
     pub groups: Vec<String>,
     pub repos: Vec<Repo>,
     pub copr: Vec<String>,

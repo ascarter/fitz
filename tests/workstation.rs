@@ -549,3 +549,32 @@ fn ignored_architecture_and_conflicting_source_definitions() {
     assert!(err.contains("roles/base.toml") && err.contains("roles/other.toml"));
     assert_eq!(h.read("events"), "");
 }
+
+#[test]
+fn native_arch_package_selection_and_repository_expansion() {
+    let h = Home::new();
+    let arch = env::consts::ARCH;
+    let other = if arch == "aarch64" {
+        "x86_64"
+    } else {
+        "aarch64"
+    };
+    h.put(
+        "dot files/roles/base.toml",
+        &format!(
+            r#"
+schema_version=1
+[dnf.packages_by_arch]
+{arch}=["native"]
+{other}=["foreign"]
+[[dnf.repos]]
+id="repo"
+url="https://example.org/source.repo"
+baseurl="https://example.org/packages/$basearch"
+"#
+        ),
+    );
+    h.stub("dnf",&format!("printf 'enabled = 1\\nsslverify = 1\\npkg_gpgcheck = 1\\nbaseurl = https://example.org/packages/{arch}\\n'"));
+    let (plan, _) = h.simulated("fedora", "plan", 0);
+    assert!(plan.contains("dnf native") && !plan.contains("foreign"));
+}

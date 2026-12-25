@@ -280,6 +280,14 @@ impl Catalog {
                     }
                     Platform::Fedora => {
                         let mut f = role.dnf;
+                        for (arch, packages) in std::mem::take(&mut f.packages_by_arch) {
+                            if matches_arch(&arch)? {
+                                extend_unique(&mut f.packages, packages);
+                            }
+                        }
+                        for repo in &mut f.repos {
+                            repo.baseurl = repo.baseurl.replace("$basearch", env::consts::ARCH);
+                        }
                         for rpm in &f.rpms {
                             matches_arch(&rpm.arch)?;
                         }
