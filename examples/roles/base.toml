@@ -1,0 +1,17 @@
+schema_version = 1
+
+[brew]
+formulae = ["ripgrep", "neovim"]
+
+[dnf]
+packages = ["ripgrep", "neovim"]
+
+[[files]]
+mode = "link-files"
+source = "config/editor"
+target = "${XDG_CONFIG_HOME}/editor"
+
+[[files]]
+mode = "copy"
+source = "config/editor/preferences.toml"
+target = "${XDG_DATA_HOME}/editor/example.toml"

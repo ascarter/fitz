@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+export HOME="$temp/home"
+mkdir "$HOME"
+check() { sh ./install.sh --archive "$file" --sha256 "$1"; }
+set -- target/dist/makeitso-*.tar.gz
+[ "$#" -eq 1 ] || exit 1
+file=$1
+read -r hash filename <"$file.sha256"
+[ "${file##*/}" = "$filename" ]
+if check invalid 2>/dev/null; then exit 1; fi
+dest=$HOME/.local/bin/makeitso
+[ ! -e "$dest" ]
+check "$hash"
+check "$hash"
+"$dest" --version
+mv "$dest" "$temp/original"
+ln -s "$temp/original" "$dest"
+if check "$hash" 2>/dev/null; then exit 1; fi
+unlink "$dest"
+echo unrelated >"$dest"
+if check "$hash" 2>/dev/null; then exit 1; fi
+[ "$(cat "$dest")" = unrelated ]
+if command -v sha256sum >/dev/null; then old=$(sha256sum <"$dest"); else old=$(shasum -a 256 <"$dest"); fi
+sh ./install.sh --archive "$file" --sha256 "$hash" --replace-sha256 "${old%% *}"
+cmp "$dest" "$temp/original"
+test ! -e "$HOME/.zshenv"
+echo 'Installer tests passed'
