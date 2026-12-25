@@ -1,0 +1,38 @@
+#!/bin/sh
+# Native RPM inventory, user Flatpak queries, and file deployment in a disposable container.
+set -eu
+cd "$(dirname "$0")/.."
+runtime=${CONTAINER_RUNTIME:-docker}
+"$runtime" run --rm -i --platform linux/amd64 \
+    -v "$PWD/target/release/makeitso:/usr/local/bin/makeitso:ro" \
+    registry.fedoraproject.org/fedora:latest /bin/bash -se <<'FEDORA'
+dnf -y install flatpak shadow-utils util-linux
+useradd --create-home demo
+runuser -u demo -- /bin/bash -se <<'USER'
+cd "$HOME"
+makeitso init
+cat > .config/dotfiles/makeitso.toml <<'TOML'
+[packages]
+rpm = "latest"
+flatpak = "latest"
+
+[[files]]
+source = "sample"
+target = "~/.config/demo/sample"
+mode = "link"
+TOML
+echo example > .config/dotfiles/sample
+makeitso plan --verbose
+makeitso apply
+makeitso status --verbose
+makeitso apply > repeat
+test ! -s repeat
+test -L .config/demo/sample
+cat >> .config/dotfiles/makeitso.toml <<'TOML'
+[flatpak.sources]
+flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
+TOML
+makeitso plan --only packages --verbose > flatpak-plan
+grep 'flatpak-remote flathub' flatpak-plan
+USER
+FEDORA

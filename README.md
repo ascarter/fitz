@@ -2,230 +2,282 @@
 
 *Make it so.*
 
-Describe a workstation in a Git checkout. Preview pending changes, install
-missing packages with Homebrew, DNF or Flatpak and deploy tracked files into your
-home directory. After deployment there is no background process, shell
-activation or runtime dependency on makeitso.
+Describe a workstation in TOML. Preview changes, install missing packages
+with native managers, and link or copy configuration files. The deployed
+workstation runs independently of makeitso. No daemon, shims or shell
+activation are required.
 
-This is a local development build. The initial targets are Apple Silicon
-macOS and conventional DNF5 Fedora. Fedora Atomic is unsupported. Native
-package transactions and new Fedora sources still need disposable-machine
-testing. No public release is required to try the demo.
+This is a development build for Apple Silicon macOS and conventional
+DNF5 Fedora. Fedora Atomic is unsupported. Supply the native package
+managers you need and run makeitso as a regular user. Review manifests,
+included files and third-party sources before using them.
 
-## Try it without provisioning your workstation
+## Try it in a temporary home
 
-With stable Rust and Git installed, run these commands from the project root
-as an ordinary user on a supported platform.
+With stable Rust installed, run these commands from the project root.
 
 ```sh
-cargo build --release --locked
+cargo build --locked --release
 scripts/demo
 ```
 
-The demo stages the [examples](examples/) in a temporary Git checkout,
-generates a host config with `init` and lists the available profiles.
-It previews the base profile, then deploys one link and one copy. Each
-destination appears twice because `plan` previews what `apply` will do.
-It verifies both with `status`, checks a second apply is quiet and deletes
-the temporary home on exit. All deployment commands use `--only files`.
-No package manager, network, sudo or personal checkout is involved.
+The demo creates a temporary home and loads the [example manifest](examples/makeitso.toml).
+It previews one link and one copy, applies both, verifies them and checks that
+a second apply is quiet. The preview and deployment show the same destinations.
+The demo removes the temporary home on exit. It uses no Git or package commands.
 
-## Configure a host
+## Configure a workstation
 
-Run `makeitso init` once to create `~/.config/makeitso/config.toml`.
-The default checkout is `~/.config/dotfiles`. Both paths respect
-`XDG_CONFIG_HOME`. You can create the settings before cloning the repo.
-Init never clones, deploys, trusts Brewfiles or overwrites existing settings.
-Edit the file directly for subsequent changes.
+Use `target/release/makeitso` until the binary is on PATH. Run
+`makeitso init` for an optional, commented starter file. It refuses to
+overwrite a file. You can also create `~/.config/dotfiles/makeitso.toml`
+yourself. No checkout, registration or separate host settings are required.
 
 ```toml
-schema_version = 1
-profiles = ["base"]
-adopt_identical = false
-
-[repository]
-path = "${XDG_CONFIG_HOME}/dotfiles"
+[packages]
+neovim = "latest"
+ripgrep = "latest"
 ```
-
-To use a different checkout or select multiple profiles when initializing,
-run `makeitso init --repository "$HOME/src/dotfiles" --profile base --profile desktop`.
-An explicit selection replaces the default. Supply `--config PATH` on each
-command to use a different host file. Keep the checkout stable because links
-point to absolute paths. Moving a checkout requires a separate link migration.
-
-This revision changes the unreleased preview format. Replace `roles` with
-`profiles` in the host file and rename the tracked directory to `profiles/`.
-Convert package declarations as shown below. The CLI uses `profile list` and
-repeatable `--profile`.
-
-In that checkout, create `profiles/base.toml` and stage it along with the files
-it references. One profile can carry package and file requirements together.
-
-```toml
-schema_version = 1
-
-[packages.brew]
-ripgrep = {}
-neovim = {}
-
-[packages.dnf]
-ripgrep = {}
-neovim = {}
-
-[[files]]
-source = "config/nvim"
-target = "${XDG_CONFIG_HOME}/nvim"
-mode = "link-files"
-```
-
-Only managers for the current platform are selected. All profile files and
-sources are relative to the checkout root. Discovery uses Git's index,
-including staged additions, and reads current working-tree bytes. Review
-the repository before use. Changes in linked files become visible
-immediately, including changes made by a later Git pull.
 
 ```sh
-makeitso profile list
 makeitso plan
-makeitso plan --diff
 makeitso apply
 makeitso status --verbose
 ```
 
-Use the built executable at `target/release/makeitso` until it is on PATH.
-Repeat `--profile NAME` to replace the configured profiles for one invocation.
-Use `--only files` or `--only packages` to limit both inspection and writes.
-A scoped run checks only that scope. Run a full plan before splitting work.
-A clean status or unchanged apply is quiet. Use `--verbose` for details.
+The first configured location wins. An unreadable or missing file at
+that location is an error.
 
-| Command | Exit 0 | Exit 1 |
-| --- | --- | --- |
-| `init` | Created a new config | Invalid settings or could not create file |
-| `profile list` | Discovered tracked profile names | Could not read the catalog |
-| `plan` | Feasible, including pending changes | Blocker or inspection failure |
-| `apply` | Requirements verified | Conflict, failed transaction or failed verification |
-| `status` | All selected items satisfied | Drift or inspection failure |
+1. `--config PATH`
+2. `MAKEITSO_CONFIG` pointing to a file
+3. `$XDG_CONFIG_HOME/dotfiles/makeitso.toml`, normally `~/.config/dotfiles/makeitso.toml`
 
-Clap returns 2 for invalid CLI syntax. Diagnostics go to stderr. Unknown profiles,
-schema errors and unreadable inputs are operational errors. Outputs from
-`--diff` may contain private data. Review before sharing.
+Explicit relative entry points resolve from the current directory. There is
+no automatic search up the directory tree. Set an absolute environment
+variable to use the same entry point from every directory.
 
-## File declarations
+### Split a manifest
 
-| Mode | Source | Deployment |
-| --- | --- | --- |
-| `link` | File | Absolute symlink at the exact target |
-| `link-files` | Directory | One link per tracked file, preserving subdirectories |
-| `link-directory` | Directory | Single directory symlink exposing all contents, even untracked files |
-| `copy` | File | New regular file at the exact target |
-| `copy-files` | Directory | One copy per tracked file, preserving subdirectories |
-| `copy-flat` | Directory | Copies by basename, rejecting duplicates |
+An `include` list belongs at the top level, before any table headers.
+Any TOML file can serve as an entry point.
 
-Optional `platform` (`macos`, `fedora`) and `arch` (`aarch64`, `x86_64`) filter
-each mapping. Targets must begin with `~/`, `${XDG_CONFIG_HOME}/`,
-`${XDG_DATA_HOME}/` or `${XDG_BIN_HOME}/`. Defaults are `~/.config`,
-`~/.local/share` and `~/.local/bin`. Use real, absolute checkout and parent
-paths. Sources and destination ancestors cannot be symlinks.
+```toml
+include = ["common.toml", "makeitso.d/*.toml"]
 
-The default protects existing regular files. With `adopt_identical = true`
-in the host file, an independent, byte-identical regular file may be
-exchanged for a symlink. The source then controls permissions and contents.
-Hard links are excluded. Back up anything you intend to adopt. A conflicting
-or broken link, a changed copy or different local contents require manual
-review. New copies are private files, without executable permissions.
+[brew.casks]
+ghostty = "latest"
+```
 
-Apply preflights all selected resources before running installers, checks
-file targets again before writing and verifies the result. A plan cannot
-predict a native dependency transaction. Completed changes remain after a
-failure. Resolve the reported problem and run plan again. If adoption
-reports a saved original, inspect that path before retrying. Removing a
-declaration never removes an old link, copy or package.
+Paths for includes, file sources and Brewfiles resolve from the declaring
+file. A file in `makeitso.d/` can reference `../config/editor`. Includes
+are depth-first in list order. One `*` in the final filename component
+matches files in lexical order, excluding hidden names unless the pattern
+starts with a dot. An existing directory may have no matches. Missing
+directories, missing literal files, cycles and nesting beyond 64 files
+are errors. Repeated files are read once. Identical applicable declarations
+coalesce and conflicts report their origins. There is no override order.
+
+Schema version 1 is implicit. Unknown fields and unsupported versions
+are errors. To migrate the earlier preview, select a root manifest, include
+the desired files explicitly, and adjust paths relative to their declaring
+files. Remove the old host settings, profile selectors and adoption flag.
+Use the sections below for packages and sources.
+
+## Commands
+
+| Command | Behavior | Exit 0 |
+|---|---|---|
+| `init` | Write a commented manifest | Created a new file |
+| `plan` | Inspect packages and file targets | No blockers, even if changes are pending |
+| `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |
+| `status` | Inspect and report drift | Requirements satisfied |
+| `update` | Synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
+
+Operational errors return 1. Invalid CLI syntax returns 2. Successful
+status and unchanged apply are quiet. Failures go to stderr.
+
+- `--verbose` includes satisfied items.
+- `--only files` or `--only packages` limits inspection and deployment.
+  Each scope is independent. Run an unrestricted plan before splitting work.
+- `plan --diff` shows unified text diffs for conflicts, which may expose private data.
+- `update --no-sync` skips Git synchronization. **Package upgrades still run.**
+
+### Updating a workstation
+
+Only `update` synchronizes configuration. A plain directory works without Git.
+If the entry point is inside a Git worktree, it must be tracked and the
+current branch must have a configured upstream. The worktree must be clean,
+including untracked files other than ignored files. Detached HEAD, ongoing
+Git operations, local-only commits, divergence and fetch failures stop the
+update. Makeitso fetches the upstream and fast-forwards only, reporting the
+old and new revisions. It does not stash, merge divergent history, switch
+branches or synchronize other repositories referenced by includes.
+
+The new manifest is loaded immediately after synchronization. Git changes
+are already visible through existing links at that point. A later failure
+does not roll back Git, package transactions or earlier file operations.
+Review the error and run `plan` before retrying.
+
+**Upgrades affect every installed package managed by each selected manager**,
+including packages absent from the manifest. A manager participates when the
+resolved selection contains packages or sources for it, including Brewfiles.
+A file-only update still synchronizes Git and skips package managers.
+
+| Selected manager | Upgrade commands |
+|---|---|
+| Homebrew | `brew update` followed by `brew upgrade` |
+| DNF | `sudo dnf upgrade --refresh` |
+| Flatpak | `flatpak update --user` if available |
+
+Use `apply` for provisioning without a general upgrade. Makeitso has no
+self-update or automatic pruning.
 
 ## Package declarations
 
-Each key names a native package. Empty options (`{}`) mean **ensure
-installed**. An installed package satisfies the requirement. A missing
-package uses the manager’s current candidate. There is no `version` or
-`latest` policy. Native upgrades and version locks remain separate.
-
-### Homebrew
-
-Use unqualified names. Quote names containing dots or `@`. A cask has
-`cask = true`. Use the independent `brewfiles` list for native bundles.
+The shared `[packages]` table uses Homebrew formulae on macOS and DNF on
+Fedora. The key is the default native package name. `"latest"` requests
+an unpinned package. During `apply`, any installed version satisfies it.
+A missing package uses the current native candidate. Version pins are
+unsupported. Native managers resolve dependencies.
 
 ```toml
 [packages]
-brewfiles = ["packages/Brewfile"]
+fzf = "latest"
+fd = [
+    { manager = "brew" },
+    { manager = "dnf", name = "fd-find" },
+]
 
-[packages.brew]
-ripgrep = {}
-ghostty = { cask = true }
-```
+[brew.packages]
+"postgresql@17" = "latest"
 
-Homebrew executes Ruby even during checks. After reviewing the
-file, explicitly pin its SHA-256 in the **local host config**.
+[brew.casks]
+ghostty = "latest"
 
-```toml
-[trusted_brewfiles]
-"packages/Brewfile" = "replace-with-reviewed-lowercase-sha256"
-```
-
-Use `shasum -a 256 packages/Brewfile` in the checkout to calculate the hash.
-Re-review changes before updating the pin. This checks the named file only.
-A Brewfile can execute other code. Bundle checks and installs use
-`--no-upgrade`. Avoid declaring the same dependency directly and in a bundle.
-
-### DNF
-
-```toml
-[packages.dnf]
-neovim = {}
-"@virtualization" = {}
+[dnf.packages]
+"@development-tools" = "latest"
 vendor-cli = { arch = "x86_64" }
 vendor-app = [
-  { arch = "x86_64", url = "https://example.org/app.x86_64.rpm" },
-  { arch = "aarch64", url = "https://example.org/app.aarch64.rpm" },
+    { arch = "x86_64", url = "https://example.org/app.x86_64.rpm" },
+    { arch = "aarch64", url = "https://example.org/app.aarch64.rpm" },
 ]
 ```
 
-Use a quoted `"@group-id"` for `dnf install @group-id`. Without a URL,
-DNF uses configured sources. An HTTPS `url` selects an RPM for that key.
-Its name and architecture must match the declaration and host. A single
-table may omit `arch` to apply on either host. An array requires a distinct
-`arch` per entry. An unmatched package is skipped. Optional `sha256` checks
-downloaded RPM bytes. These replace the old `groups`, `packages_by_arch`
-and `rpms` lists.
+A table can set `manager`, `name`, `arch` and `version`. An empty table
+also requests an unpinned package. Manager sections supply the manager
+implicitly. `cask = true` selects a Homebrew cask. Arrays describe
+alternatives for a single logical package. The host may match zero
+or one alternative. Overlapping alternatives are errors. On Fedora,
+both DNF and Flatpak are applicable.
 
-For community repositories, set `copr = ["owner/project"]` in
-`[sources.dnf]`. Each `[[sources.dnf.repos]]` entry specifies an `id`,
-HTTPS descriptor `url` and expected effective `baseurl`. The literal
-`$basearch` in a base URL resolves to the host architecture. Review
-publishers and trust settings before enabling sources. Enabling a
-repository also affects future updates.
+### Homebrew
 
-### Flatpak
+Use unqualified formula and cask names. Add a tap by its native name,
+optionally specifying a custom HTTPS origin. Checking an explicit tap
+origin uses Git to read that tap's local configuration.
 
 ```toml
-[packages.flatpak.remotes.flathub]
-url = "https://dl.flathub.org/repo/flathub.flatpakrepo"
-repo_url = "https://dl.flathub.org/repo/"
+[brew]
+brewfiles = ["packages/Brewfile"]
 
-[packages.flatpak.apps]
+[brew.sources]
+"owner/tap" = {}
+```
+
+**Brewfiles execute Ruby even during checks.** Review the file and its
+dependencies first. Run `shasum -a 256 packages/Brewfile` in the configuration
+directory. Pin the digest separately on this machine in
+`$XDG_CONFIG_HOME/makeitso/trust.toml`, normally `~/.config/makeitso/trust.toml`.
+Use the absolute path and lowercase SHA-256 shown by the diagnostic.
+
+```toml
+[brewfiles]
+"/absolute/path/to/packages/Brewfile" = "replace-with-reviewed-sha256"
+```
+
+Keep trust settings outside the downloaded configuration. A changed file
+needs renewed review. The pin covers only the named file. Bundle checks
+and installs use `--no-upgrade`. Avoid declaring the same package directly
+and through a Brewfile.
+
+### DNF and Flatpak sources
+
+```toml
+[dnf.sources]
+editor = { copr = "owner/project" }
+vendor = { url = "https://example.org/vendor.repo", expected_url = "https://example.org/repo/$basearch" }
+
+[dnf.packages]
+flatpak = "latest"
+
+[flatpak.sources]
+flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
+
+[flatpak.packages]
 "org.signal.Signal" = { remote = "flathub" }
 ```
 
-Flatpak operates in user scope. Each app names a declared remote. Its
-`url` supplies the descriptor and `repo_url` is the expected repository.
-A Flatpak-only profile can use an existing Flatpak installation directly.
-On Fedora, declare `flatpak = {}` under `[packages.dnf]` to install the
-executable first if needed. See the [desktop example](examples/profiles/desktop.toml).
+For DNF descriptors the key must match the repository ID. For Flatpak
+the key names the user remote. `url` locates the HTTPS descriptor.
+Optional `expected_url` additionally checks the effective repository URL.
+DNF expands `$basearch` in that expectation. Without it, inspection checks
+the named source's HTTPS and verification settings but cannot confirm
+the intended endpoint. Review publishers, keys and source URLs before
+enrollment. Added sources can affect future native transactions.
 
-External downloads require curl. Local RPM installation requires signature
-verification even with a pinned digest. Review the vendor key separately.
-Run as a regular user. Only privileged DNF operations use sudo. There is
-no automatic Git sync, general package upgrade or CLI self-update.
+Use `"@group-id"` for DNF groups. A DNF package with a direct HTTPS
+`url` uses a vendor RPM. Its name and architecture must match the request
+and host. Optional `sha256` checks the downloaded bytes. RPM signature
+verification is required even with a digest. External downloads require
+curl. Privileged DNF commands use sudo and retain native prompts.
 
-## Build and test
+Flatpak operates in user scope. Each application names a declared remote.
+An existing Flatpak installation works independently of DNF. Declare the
+`flatpak` DNF package to install the executable if needed.
+
+## File declarations
+
+```toml
+[[files]]
+mode = "link-files"
+source = "config/editor"
+target = "${XDG_CONFIG_HOME}/editor"
+
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "~/Library/Fonts"
+platform = "macos"
+```
+
+| Mode | Source | Result |
+|---|---|---|
+| `link` | Regular file | Absolute symlink at the exact target |
+| `link-files` | Directory | One link per file preserving subdirectories |
+| `link-directory` | Directory | A single directory link exposing the entire tree |
+| `copy` | Regular file | New regular file at the exact target |
+| `copy-files` | Directory | One copy per file preserving subdirectories |
+| `copy-flat` | Directory | Copies by basename, rejecting collisions |
+
+Optional `platform` (`macos`, `fedora`) and `arch` (`aarch64`, `x86_64`)
+filter mappings. Targets must start with `~/`, `${XDG_CONFIG_HOME}/`,
+`${XDG_DATA_HOME}/` or `${XDG_BIN_HOME}/`. Defaults are `~/.config`,
+`~/.local/share` and `~/.local/bin`. Use real paths for sources and target
+parents. Source and target overlap and nested targets are rejected.
+
+Recursive modes include dotfiles, untracked files and Git-ignored files.
+They skip `.git`, `.hg`, `.svn`, `.DS_Store`, `Thumbs.db` and `._*`.
+They reject symlinks and special files. Choose source directories carefully.
+A whole-directory link exposes everything inside, including future additions.
+
+**Automatic adoption** replaces an independent, byte-identical regular file
+with a symlink when a file link is requested. Plan reports `adopt` first.
+The source controls future contents and permissions. A different regular
+file, hard link intended for adoption, broken link or unexpected symlink
+blocks deployment. Identical copies are satisfied. New copies are private,
+non-executable files. A reported saved original must be reviewed before retrying.
+
+## Build, test and install
 
 ```sh
 cargo fmt --all -- --check
@@ -235,15 +287,19 @@ scripts/package
 scripts/test-installer
 ```
 
-Integration tests substitute executables on an isolated PATH. The workflow
-builds release archives and SHA-256 files in `target/dist` and retains them
-as CI artifacts. It never publishes a release. The generic Linux runner
-checks the simulated providers. Native Fedora verification is separate.
+Tests use temporary homes, local Git repositories and isolated command
+stubs. CI builds Apple Silicon and Linux x86_64 archives in `target/dist`.
+It runs the demo on macOS and `scripts/test-fedora` on Linux using a
+disposable Fedora container. The Fedora check requires Docker or a
+compatible `CONTAINER_RUNTIME`, network access and a Linux x86_64 build.
+It checks real inventory and file deployment. Vendor enrollment and host
+upgrades require separate disposable-machine testing.
 
-For a local archive, pass `sh install.sh --archive PATH --sha256 HASH`.
-For a published release the installer uses GitHub assets for the requested
-`--version X.Y.Z`. Pin `--sha256` independently for additional assurance.
-The installer places a single executable at `~/.local/bin/makeitso`.
-To replace a prior standalone version, supply `--replace-sha256` with the
-old binary's digest. Keep package-managed installations under their
-manager. Removing a standalone binary leaves your deployed files intact.
+For a local release archive, use `sh install.sh --archive PATH --sha256 HASH`.
+For a published version, use `sh install.sh --version X.Y.Z` with an optional
+independently verified `--sha256`. The installer places the executable in
+`~/.local/bin/makeitso` without modifying shell startup files. To replace
+a standalone installation supply `--replace-sha256` with its current digest.
+CI retains build artifacts and does not publish a release.
+
+[MIT license](LICENSE)

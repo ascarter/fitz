@@ -19,6 +19,10 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: scripts/package
       - run: scripts/test-installer
+      - if: runner.os == 'macOS'
+        run: scripts/demo
+      - if: runner.os == 'Linux'
+        run: scripts/test-fedora
       - uses: actions/upload-artifact@v4
         with:
           name: makeitso-${{ matrix.os }}

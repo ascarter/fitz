@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
+unset MAKEITSO_CONFIG XDG_CONFIG_HOME XDG_BIN_HOME XDG_DATA_HOME
 export HOME="$temp/home"
 mkdir "$HOME"
 check() { sh ./install.sh --archive "$file" --sha256 "$1"; }
@@ -17,6 +18,16 @@ dest=$HOME/.local/bin/makeitso
 check "$hash"
 check "$hash"
 "$dest" --version
+# The archive alone must work on a host without Cargo or Git on PATH.
+PATH=/nonexistent "$dest" init
+test -s "$HOME/.config/dotfiles/makeitso.toml"
+if PATH=/nonexistent "$dest" init 2>/dev/null; then exit 1; fi
+for command in plan apply status update; do
+    PATH=/nonexistent "$dest" "$command" --help >/dev/null
+done
+case $(uname -s) in
+    Darwin) PATH=/nonexistent "$dest" status --only files ;;
+esac
 mv "$dest" "$temp/original"
 ln -s "$temp/original" "$dest"
 if check "$hash" 2>/dev/null; then exit 1; fi
