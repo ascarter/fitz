@@ -1,6 +1,6 @@
 //! DNF5 handles dependency solving, repository files and trust prompts.
 //! Inspection never fetches metadata or invokes sudo.
-use crate::source::{fetch, https, needed, same_url, value};
+use crate::source::{fetch, https, needed, valid_endpoint, value};
 use crate::{
     model::{Dnf, Repo, Report, identifier},
     process::{available, digest, query, run},
@@ -14,7 +14,7 @@ fn validate(f: &Dnf) -> Result<()> {
     }
     for r in &f.repos {
         ensure!(
-            identifier(&r.id) && https(&r.url) && https(&r.baseurl),
+            identifier(&r.id) && https(&r.url) && r.expected_url.as_deref().is_none_or(https),
             "invalid DNF source {}",
             r.id
         );
@@ -50,7 +50,7 @@ fn validate(f: &Dnf) -> Result<()> {
     }
     Ok(())
 }
-fn repo_present(id: &str, base: &str, stage: Option<&Path>) -> Result<bool> {
+fn repo_present(id: &str, expected: Option<&str>, stage: Option<&Path>) -> Result<bool> {
     let mut cmd = Command::new("dnf");
     if let Some(dir) = stage {
         cmd.arg(format!("--setopt=reposdir={}", dir.display()));
@@ -63,7 +63,7 @@ fn repo_present(id: &str, base: &str, stage: Option<&Path>) -> Result<bool> {
         value(&config, "enabled")? == "1"
             && value(&config, "pkg_gpgcheck")? == "1"
             && value(&config, "sslverify")? == "1"
-            && same_url(value(&config, "baseurl")?, base),
+            && valid_endpoint(value(&config, "baseurl")?, expected),
         "review DNF settings or unexpected URL for {id}"
     );
     Ok(true)
@@ -79,7 +79,7 @@ fn copr_present(project: &str) -> Result<bool> {
         value(&vars, "releasever")?,
         value(&vars, "basearch")?
     );
-    repo_present(&copr_id(project), &base, None)
+    repo_present(&copr_id(project), Some(&base), None)
 }
 fn pending(f: &Dnf, report: &mut Report) -> Result<Dnf> {
     let mut todo = Dnf::default();
@@ -135,7 +135,7 @@ fn pending(f: &Dnf, report: &mut Report) -> Result<Dnf> {
     for repo in &f.repos {
         if needed(
             report,
-            repo_present(&repo.id, &repo.baseurl, None)?,
+            repo_present(&repo.id, repo.expected_url.as_deref(), None)?,
             "repo",
             &repo.id,
         ) {
@@ -184,7 +184,7 @@ fn add_repo(repo: &Repo) -> Result<()> {
         .collect::<Vec<_>>();
     ensure!(
         sections == [format!("[{}]", repo.id)]
-            && repo_present(&repo.id, &repo.baseurl, Some(tmp.path()))?,
+            && repo_present(&repo.id, repo.expected_url.as_deref(), Some(tmp.path()))?,
         "invalid DNF descriptor {}",
         repo.id
     );
@@ -192,7 +192,7 @@ fn add_repo(repo: &Repo) -> Result<()> {
         .args(["config-manager", "addrepo"])
         .arg(format!("--from-repofile={}", path.display())))?;
     ensure!(
-        repo_present(&repo.id, &repo.baseurl, None)?,
+        repo_present(&repo.id, repo.expected_url.as_deref(), None)?,
         "repository {} not enabled",
         repo.id
     );

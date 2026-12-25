@@ -1,0 +1,254 @@
+//! Entry-point discovery and deterministic, depth-first TOML composition.
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
+
+use crate::{
+    model::{Mode, Platform},
+    packages::{BrewConfig, DnfConfig, FlatpakConfig, Packages},
+};
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Manifest {
+    schema_version: Option<u32>,
+    include: Vec<String>,
+    pub packages: Packages,
+    pub brew: BrewConfig,
+    pub dnf: DnfConfig,
+    pub flatpak: FlatpakConfig,
+    pub files: Vec<FileSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSpec {
+    pub mode: Mode,
+    pub source: String,
+    pub target: String,
+    pub platform: Option<Platform>,
+    pub arch: Option<String>,
+}
+
+pub fn home() -> Result<PathBuf> {
+    let path = PathBuf::from(env::var_os("HOME").context("HOME is missing")?);
+    ensure!(
+        path.is_absolute()
+            && path != Path::new("/")
+            && !path.components().any(|c| c == Component::ParentDir),
+        "invalid HOME"
+    );
+    Ok(path)
+}
+
+pub fn xdg(home: &Path, key: &str, fallback: &str) -> Result<PathBuf> {
+    let value = env::var_os(key)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(fallback));
+    ensure!(
+        value.is_absolute() && !value.components().any(|c| c == Component::ParentDir),
+        "expected absolute {key} without '..'"
+    );
+    Ok(value)
+}
+
+pub fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
+    let path = match explicit.map(Path::to_owned).or_else(|| {
+        env::var_os("MAKEITSO_CONFIG")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }) {
+        Some(path) => {
+            ensure!(!path.as_os_str().is_empty(), "empty configuration path");
+            std::path::absolute(path)?
+        }
+        None => xdg(&home()?, "XDG_CONFIG_HOME", ".config")?.join("dotfiles/makeitso.toml"),
+    };
+    ensure!(
+        path.file_name().is_some(),
+        "expected a configuration filename"
+    );
+    Ok(path)
+}
+
+pub fn init(explicit: Option<&Path>) -> Result<()> {
+    let path = discover(explicit)?;
+    let dir = path.parent().context("expected a config file path")?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(
+        br#"# makeitso.toml
+# Preview with makeitso plan, then deploy with makeitso apply.
+# Paths are relative to the file declaring them. Split declarations if needed.
+# include = ["makeitso.d/*.toml"]
+
+[packages]
+# neovim = "latest"
+# ripgrep = "latest"
+"#,
+    )?;
+    tmp.persist_noclobber(&path)
+        .with_context(|| format!("creating {} without overwriting", path.display()))?;
+    println!("Created {}", path.display());
+    Ok(())
+}
+
+// CLI paths can be relative and contain '..'. Resolve the parent first so that
+// a symlink replacing the entry itself is rejected, including after a Git sync.
+pub fn entry(path: &Path) -> Result<PathBuf> {
+    let parent = path
+        .parent()
+        .context("missing manifest parent")?
+        .canonicalize()
+        .with_context(|| {
+            format!(
+                "locating {} (use makeitso init to create it)",
+                path.display()
+            )
+        })?;
+    let file = parent.join(path.file_name().context("missing manifest filename")?);
+    ensure!(
+        file.is_file() && !file.is_symlink(),
+        "expected a regular configuration file at {} (use makeitso init to create it)",
+        file.display()
+    );
+    Ok(file)
+}
+
+// Allow sibling references such as ../config/nvim, but never follow a link
+// through a path component or use repository metadata as a source.
+pub fn relative(base: &Path, value: &Path) -> Result<PathBuf> {
+    ensure!(
+        !value.as_os_str().is_empty() && value.is_relative(),
+        "expected a relative path: {}",
+        value.display()
+    );
+    let mut path = base.to_owned();
+    for part in value.components() {
+        match part {
+            Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => {
+                path.push(name);
+                let meta = fs::symlink_metadata(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                ensure!(
+                    !meta.is_symlink(),
+                    "symlink in source path {}",
+                    path.display()
+                );
+            }
+            Component::CurDir => (),
+            Component::ParentDir => ensure!(path.pop(), "path escapes filesystem root"),
+            _ => bail!("unsafe source {}", value.display()),
+        }
+    }
+    ensure!(
+        path.parent().is_some() && path.canonicalize()? == path,
+        "unsafe source {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+// A single '*' in the final component is enough for makeitso.d/*.toml.
+// Keep globbing independent of the shell, and never descend recursively.
+fn includes(base: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
+    let path = Path::new(pattern);
+    if !pattern.contains('*') {
+        return Ok(vec![relative(base, path)?]);
+    }
+    let (before, after) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|s| s.split_once('*'))
+        .context("expected '*' in filename")?;
+    ensure!(
+        pattern.matches('*').count() == 1,
+        "only one '*' in an include filename is supported"
+    );
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => relative(base, p)?,
+        _ => base.to_owned(),
+    };
+    let mut matches = Vec::new();
+    for item in fs::read_dir(&dir)? {
+        let item = item?;
+        let name = item.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') && !before.starts_with('.') {
+            continue;
+        }
+        if name
+            .strip_prefix(before)
+            .is_some_and(|suffix| suffix.ends_with(after))
+            && !item.file_type()?.is_dir()
+        {
+            matches.push(relative(&dir, Path::new(name))?);
+        }
+    }
+    matches.sort();
+    Ok(matches)
+}
+
+#[derive(Default)]
+struct Loader {
+    active: Vec<PathBuf>,
+    visited: BTreeSet<PathBuf>,
+    manifests: Vec<(PathBuf, Manifest)>,
+}
+
+impl Loader {
+    fn visit(&mut self, path: PathBuf) -> Result<()> {
+        ensure!(
+            !self.active.contains(&path),
+            "circular include of {}",
+            path.display()
+        );
+        if !self.visited.insert(path.clone()) {
+            return Ok(());
+        }
+        ensure!(
+            self.active.len() < 64,
+            "include nesting limit reached at {}",
+            path.display()
+        );
+        ensure!(
+            path.is_file() && !path.is_symlink(),
+            "expected regular manifest {}",
+            path.display()
+        );
+        let manifest: Manifest = read(&path)?;
+        ensure!(
+            manifest.schema_version.unwrap_or(1) == 1,
+            "{}: unsupported schema_version",
+            path.display()
+        );
+        let parent = path.parent().context("missing manifest parent")?;
+        self.active.push(path.clone());
+        for pattern in &manifest.include {
+            let origin = || format!("{} include {pattern:?}", path.display());
+            for child in includes(parent, pattern).with_context(origin)? {
+                self.visit(child).with_context(origin)?;
+            }
+        }
+        self.active.pop();
+        self.manifests.push((path, manifest));
+        Ok(())
+    }
+}
+
+pub fn load(path: PathBuf) -> Result<Vec<(PathBuf, Manifest)>> {
+    let mut loader = Loader::default();
+    loader.visit(path)?;
+    Ok(loader.manifests)
+}

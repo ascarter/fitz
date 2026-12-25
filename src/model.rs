@@ -8,7 +8,7 @@ pub enum Platform {
     Fedora,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
     Link,
@@ -19,7 +19,7 @@ pub enum Mode {
     CopyFlat,
 }
 
-/// Fully resolved paths. The catalog handles tracked tree expansion, collisions
+/// Fully resolved paths. The catalog handles file tree expansion, collisions
 /// and root validation. Writers recheck paths against filesystem changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mapping {
@@ -31,9 +31,10 @@ pub struct Mapping {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Brew {
+    pub taps: BTreeMap<String, Option<String>>,
     pub formulae: Vec<String>,
     pub casks: Vec<String>,
-    /// Absolute tracked file => SHA256 hex from host settings (empty if untrusted).
+    /// Absolute file => SHA256 hex from local trust settings (empty if untrusted).
     pub brewfiles: BTreeMap<PathBuf, String>,
 }
 
@@ -57,7 +58,7 @@ pub struct Flatpaks {
 pub struct Repo {
     pub id: String,
     pub url: String,
-    pub baseurl: String,
+    pub expected_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +73,7 @@ pub struct Rpm {
 pub struct Remote {
     pub name: String,
     pub url: String,
-    pub repo_url: String,
+    pub expected_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

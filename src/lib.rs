@@ -1,5 +1,6 @@
 mod brew;
 mod catalog;
+mod config;
 mod dnf;
 mod files;
 mod flatpak;
@@ -9,8 +10,8 @@ mod process;
 mod source;
 
 use anyhow::{Context, Result, bail, ensure};
-pub use catalog::init;
-use catalog::{Catalog, Deployment};
+use catalog::Deployment;
+pub use config::init;
 pub use model::Platform;
 use std::path::Path;
 
@@ -22,7 +23,6 @@ pub enum Scope {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    List,
     Plan { diff: bool },
     Status,
     Apply,
@@ -46,7 +46,7 @@ impl Platform {
 }
 
 fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>) {
-    let (mut report, states) = files::inspect(&deploy.files, deploy.adopt, diff);
+    let (mut report, states) = files::inspect(&deploy.files, diff);
     report.merge(brew::inspect(&deploy.brew));
     let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
     report.merge(packages);
@@ -75,34 +75,28 @@ fn show(report: &model::Report, verbose: bool, status: bool) {
 pub fn run(
     platform: Platform,
     config: Option<&Path>,
-    names: &[String],
     only: Option<Scope>,
     action: Action,
     verbose: bool,
 ) -> Result<bool> {
-    let catalog = Catalog::load(config)?;
-    if action == Action::List {
-        for profile in catalog.names() {
-            println!("{profile}");
-        }
-        return Ok(true);
-    }
-    if action == Action::Apply {
+    let writes = action == Action::Apply;
+    if writes {
         ensure!(
             !rustix::process::geteuid().is_root(),
             "run apply as a regular user"
         );
     }
-    let deploy = catalog.resolve(platform, names, only)?;
+    let path = config::entry(&config::discover(config)?)?;
+    let deploy = catalog::resolve(path, platform, only)?;
     let (report, states) = inspect(&deploy, matches!(action, Action::Plan { diff: true }));
     show(&report, verbose, action == Action::Status);
     if !report.blockers.is_empty() {
-        if action == Action::Apply {
-            eprintln!("Preflight blocked. No deployment started.");
+        if writes {
+            eprintln!("Preflight blocked. No package or file deployment started.");
         }
         return Ok(false);
     }
-    if action != Action::Apply || report.clean() {
+    if !writes || report.clean() {
         return Ok(action != Action::Status || report.clean());
     }
 
@@ -111,7 +105,7 @@ pub fn run(
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
         dnf::apply(&deploy.dnf).context("applying DNF packages")?;
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
-        files::apply(&deploy.files, deploy.adopt, &states).context("deploying files")
+        files::apply(&deploy.files, &states).context("deploying files")
     };
     execute().context(
         "deployment stopped. Completed changes remain in place. Rerun plan before retrying",

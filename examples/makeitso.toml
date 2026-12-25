@@ -1,0 +1,5 @@
+include = ["makeitso.d/*.toml"]
+
+[packages]
+neovim = "latest"
+ripgrep = "latest"

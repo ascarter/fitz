@@ -71,7 +71,7 @@ fn conflict(m: &Mapping, diff: bool) -> Result<State> {
     bail!("different contents")
 }
 
-fn state(m: &Mapping, adopt: bool, diff: bool) -> Result<State> {
+fn state(m: &Mapping, diff: bool) -> Result<State> {
     let src = source(m)?;
     let parent = m.target.parent().context("missing parent")?;
     for ancestor in parent.ancestors() {
@@ -105,7 +105,6 @@ fn state(m: &Mapping, adopt: bool, diff: bool) -> Result<State> {
     if m.mode == Mode::Copy {
         return Ok(State::Correct);
     }
-    ensure!(adopt, "identical local file, adoption disabled");
     ensure!(
         dest.nlink() == 1 && (src.dev(), src.ino()) != (dest.dev(), dest.ino()),
         "cannot adopt a hard link or the source itself"
@@ -113,7 +112,7 @@ fn state(m: &Mapping, adopt: bool, diff: bool) -> Result<State> {
     Ok(State::Adopt(dest.dev(), dest.ino()))
 }
 
-pub fn inspect(files: &[Mapping], adopt: bool, diff: bool) -> (Report, Vec<State>) {
+pub fn inspect(files: &[Mapping], diff: bool) -> (Report, Vec<State>) {
     let mut states = Vec::new();
     let mut report = Report::default();
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -128,7 +127,7 @@ pub fn inspect(files: &[Mapping], adopt: bool, diff: bool) -> (Report, Vec<State
             display(&m.source),
             m.origin
         );
-        let check = state(m, adopt, diff);
+        let check = state(m, diff);
         if let Ok(s) = &check {
             states.push(*s)
         }
@@ -197,7 +196,7 @@ fn publish(m: &Mapping, expected: State) -> Result<()> {
     let name = m.target.file_name().context("missing filename")?;
     let dir = directory(parent)?;
     ensure!(
-        state(m, true, false)? == expected,
+        state(m, false)? == expected,
         "target changed after inspection"
     );
     if expected == State::Missing && m.mode != Mode::Copy {
@@ -228,10 +227,7 @@ fn publish(m: &Mapping, expected: State) -> Result<()> {
             at::renameat_with(&staging, tmp, &dir, name, RenameFlags::NOREPLACE)?;
         } else if matches!(expected, State::Adopt(..)) {
             at::symlinkat(&m.source, &staging, tmp)?;
-            ensure!(
-                state(m, true, false)? == expected,
-                "changed before adoption"
-            );
+            ensure!(state(m, false)? == expected, "changed before adoption");
             at::renameat_with(&staging, tmp, &dir, name, RenameFlags::EXCHANGE)?;
             return Ok(());
         }
@@ -269,10 +265,10 @@ fn publish(m: &Mapping, expected: State) -> Result<()> {
     Ok(())
 }
 
-pub fn apply(files: &[Mapping], adopt: bool, planned: &[State]) -> Result<()> {
+pub fn apply(files: &[Mapping], planned: &[State]) -> Result<()> {
     let pending = files
         .iter()
-        .map(|m| state(m, adopt, false))
+        .map(|m| state(m, false))
         .collect::<Result<Vec<_>>>()?;
     ensure!(
         planned == pending,
@@ -303,14 +299,14 @@ mod tests {
         };
         fs::write(&m.source, "same")?;
         let files = std::slice::from_ref(&m);
-        let (_, plan) = inspect(files, true, false);
+        let (_, plan) = inspect(files, false);
         fs::create_dir(root.join("dst"))?;
         fs::write(&m.target, "same")?;
-        assert!(apply(files, true, &plan).is_err());
+        assert!(apply(files, &plan).is_err());
         assert!(!m.target.is_symlink());
-        let (_, adoption) = inspect(files, true, false);
+        let (_, adoption) = inspect(files, false);
         fs::write(&m.target, "new")?;
-        assert!(apply(files, true, &adoption).is_err());
+        assert!(apply(files, &adoption).is_err());
         assert_eq!(fs::read_to_string(&m.target)?, "new");
         fs::rename(root.join("dst"), root.join("old"))?;
         symlink(root.join("old"), root.join("dst"))?;

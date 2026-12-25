@@ -1,99 +1,41 @@
 use crate::{
     Scope,
+    config::{self, FileSpec, relative, xdg},
     model::*,
-    packages::{Packages, Sources},
+    packages::Resolver,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
-    ffi::OsStr,
-    fs,
+    env, fs,
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
-    process::Command,
 };
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Host {
-    schema_version: u32,
-    profiles: Vec<String>,
-    repository: Repository,
-    #[serde(default)]
-    adopt_identical: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    trusted_brewfiles: BTreeMap<String, String>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Repository {
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Profile {
-    schema_version: u32,
-    #[serde(default)]
-    packages: Packages,
-    #[serde(default)]
-    sources: Sources,
-    #[serde(default)]
-    files: Vec<FileSpec>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileSpec {
-    mode: Mode,
-    source: String,
-    target: String,
-    platform: Option<Platform>,
-    arch: Option<String>,
-}
-pub struct Catalog {
-    root: PathBuf,
-    host: Host,
-    paths: BTreeSet<PathBuf>,
-    home: PathBuf,
-}
 #[derive(Default)]
 pub struct Deployment {
     pub files: Vec<Mapping>,
-    pub adopt: bool,
     pub brew: Brew,
     pub dnf: Dnf,
     pub flatpak: Flatpaks,
 }
 
-fn valid_relative(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && path
-            .components()
-            .all(|c| matches!(c,Component::Normal(n) if n!=".git"))
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trust {
+    brewfiles: BTreeMap<PathBuf, String>,
 }
-fn xdg(home: &Path, key: &str, fallback: &str) -> Result<PathBuf> {
-    let value = env::var_os(key)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(fallback));
+
+pub(crate) fn matches_arch(name: &str) -> Result<bool> {
     ensure!(
-        value.is_absolute() && !value.components().any(|c| c == Component::ParentDir),
-        "expected absolute {key} without '..'"
+        matches!(name, "aarch64" | "x86_64"),
+        "invalid architecture {name:?}"
     );
-    Ok(value)
+    Ok(name == env::consts::ARCH)
 }
-fn expand(home: &Path, value: &str, repo: bool) -> Result<PathBuf> {
-    if repo && Path::new(value).is_absolute() {
-        ensure!(
-            !Path::new(value)
-                .components()
-                .any(|c| c == Component::ParentDir),
-            "invalid checkout path"
-        );
-        return Ok(value.into());
-    }
+
+fn target(home: &Path, value: &str) -> Result<PathBuf> {
     let (key, rest) = value
         .split_once('/')
         .context("expected ~/path or XDG prefix")?;
@@ -105,347 +47,210 @@ fn expand(home: &Path, value: &str, repo: bool) -> Result<PathBuf> {
         _ => bail!("unsupported path prefix {key:?}"),
     };
     ensure!(
-        valid_relative(Path::new(rest)) && !rest.contains('\0'),
+        !rest.is_empty()
+            && !rest.contains('\0')
+            && Path::new(rest)
+                .components()
+                .all(|c| matches!(c,Component::Normal(n) if !n.eq_ignore_ascii_case(".git"))),
         "unsafe path {value:?}"
     );
     Ok(base.join(rest))
 }
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
-}
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let mut git = Command::new("git");
-    for key in [
-        "GIT_WORK_TREE",
-        "GIT_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-    ] {
-        git.env_remove(key);
+
+pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Result<Deployment> {
+    let home = config::home()?;
+    let trust_path = xdg(&home, "XDG_CONFIG_HOME", ".config")?.join("makeitso/trust.toml");
+    let mut protected = vec![trust_path.clone()];
+    let root = entry
+        .parent()
+        .context("missing configuration directory")?
+        .to_owned();
+    let mut packages = Resolver::default();
+    let mut files = Vec::new();
+    for (origin, manifest) in config::load(entry)? {
+        protected.push(origin.clone());
+        if only != Some(Scope::Files) {
+            packages
+                .add(
+                    platform,
+                    &origin,
+                    manifest.packages,
+                    manifest.brew,
+                    manifest.dnf,
+                    manifest.flatpak,
+                )
+                .with_context(|| format!("packages in {}", origin.display()))?;
+        }
+        if only != Some(Scope::Packages) {
+            for (index, spec) in manifest.files.iter().enumerate() {
+                if spec.platform.is_some_and(|p| p != platform)
+                    || spec.arch.as_deref().map(matches_arch).transpose()? == Some(false)
+                {
+                    continue;
+                }
+                let location = origin.strip_prefix(&root).unwrap_or(&origin);
+                let label = format!("{} files[{}]", location.display(), index + 1);
+                let base = origin.parent().context("missing manifest parent")?;
+                expand(&home, base, spec, &label, &mut files, &mut protected)
+                    .with_context(|| label)?;
+            }
+        }
     }
-    let out = git
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .context("running git")?;
-    ensure!(
-        out.status.success(),
-        "git in {}: {}",
-        root.display(),
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(out.stdout)
-}
-pub(crate) fn matches_arch(name: &str) -> Result<bool> {
-    ensure!(
-        matches!(name, "aarch64" | "x86_64"),
-        "invalid architecture {name:?}"
-    );
-    Ok(name == env::consts::ARCH)
-}
-fn paths(path: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
-    let home = PathBuf::from(env::var_os("HOME").context("HOME is missing")?);
-    ensure!(
-        home.is_absolute()
-            && home != Path::new("/")
-            && !home.components().any(|c| c == Component::ParentDir),
-        "invalid HOME"
-    );
-    let path = match path {
-        Some(p) => p.to_owned(),
-        None => xdg(&home, "XDG_CONFIG_HOME", ".config")?
-            .join(env!("CARGO_PKG_NAME"))
-            .join("config.toml"),
-    };
-    Ok((home, path))
+    if !packages.brewfiles.is_empty() {
+        let trust: Trust = if trust_path.try_exists()? {
+            ensure!(
+                trust_path.is_file() && trust_path.canonicalize()? == trust_path,
+                "expected independent regular trust file {}",
+                trust_path.display()
+            );
+            config::read(&trust_path)?
+        } else {
+            Trust::default()
+        };
+        for (origin, name) in packages.brewfiles {
+            let path = relative(
+                origin.parent().context("missing Brewfile parent")?,
+                Path::new(&name),
+            )
+            .with_context(|| format!("{} Brewfile {name}", origin.display()))?;
+            ensure!(
+                path.is_file(),
+                "expected regular Brewfile {}",
+                path.display()
+            );
+            protected.push(path.clone());
+            let pin = trust.brewfiles.get(&path).cloned().unwrap_or_default();
+            packages.brew.brewfiles.insert(path, pin);
+        }
+    }
+    // Preserve declaration order while coalescing exact duplicates in large trees.
+    let mut seen = BTreeSet::new();
+    files.retain(|m| seen.insert((m.target.clone(), m.source.clone(), m.mode)));
+    check_destinations(&files, platform, &protected)?;
+    Ok(Deployment {
+        files,
+        brew: packages.brew,
+        dnf: packages.dnf,
+        flatpak: packages.flatpak,
+    })
 }
 
-pub fn init(path: Option<&Path>, repository: String, profiles: Vec<String>) -> Result<()> {
-    use std::io::Write;
-    let (home, path) = paths(path)?;
-    let root = expand(&home, &repository, true)?;
-    ensure!(
-        root != Path::new("/") && !root.as_os_str().as_bytes().contains(&0),
-        "invalid checkout path"
-    );
-    ensure!(!profiles.is_empty(), "select at least one profile");
-    for name in &profiles {
-        ensure!(identifier(name), "invalid profile {name:?}");
-    }
-    let settings = toml::to_string_pretty(&Host {
-        schema_version: 1,
-        profiles,
-        repository: Repository { path: repository },
-        adopt_identical: false,
-        trusted_brewfiles: BTreeMap::new(),
-    })?;
-    let dir = path.parent().context("expected a config file path")?;
-    let dir = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
+fn expand(
+    home: &Path,
+    base: &Path,
+    spec: &FileSpec,
+    label: &str,
+    files: &mut Vec<Mapping>,
+    protected: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let src = relative(base, Path::new(&spec.source))
+        .with_context(|| format!("unsafe or missing source {:?}", spec.source))?;
+    let dst = target(home, &spec.target)?;
+    protected.push(src.clone());
+    let mut add = |source: PathBuf, target: PathBuf, mode: Mode| {
+        files.push(Mapping {
+            source,
+            target,
+            mode,
+            origin: label.to_string(),
+        });
     };
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(settings.as_bytes())?;
-    tmp.persist_noclobber(&path)
-        .with_context(|| format!("cannot create {} without overwriting", path.display()))?;
-    println!("Created {}", path.display());
+    match spec.mode {
+        Mode::Link | Mode::Copy => {
+            ensure!(src.is_file(), "expected a regular file {}", src.display());
+            add(src, dst, spec.mode);
+        }
+        Mode::LinkDirectory => {
+            ensure!(src.is_dir(), "expected a directory {}", src.display());
+            add(src, dst, spec.mode);
+        }
+        Mode::LinkFiles | Mode::CopyFiles | Mode::CopyFlat => {
+            let mut entries = Vec::new();
+            walk(&src, &mut entries)?;
+            ensure!(
+                !entries.is_empty(),
+                "no deployable files under {}",
+                src.display()
+            );
+            for path in entries {
+                let dest = if spec.mode == Mode::CopyFlat {
+                    dst.join(path.file_name().context("missing file name")?)
+                } else {
+                    dst.join(path.strip_prefix(&src)?)
+                };
+                let mode = if spec.mode == Mode::LinkFiles {
+                    Mode::Link
+                } else {
+                    Mode::Copy
+                };
+                add(path, dest, mode);
+            }
+        }
+    }
     Ok(())
 }
 
-impl Catalog {
-    pub fn load(path: Option<&Path>) -> Result<Self> {
-        let (home, path) = paths(path)?;
-        let host: Host = read(&path)?;
-        ensure!(
-            host.schema_version == 1,
-            "{}: unsupported host schema_version",
-            path.display()
-        );
-        let root = expand(&home, &host.repository.path, true)?;
-        ensure!(
-            root.canonicalize()
-                .with_context(|| format!("checkout {}", root.display()))?
-                == root,
-            "checkout path must be a real directory without symlink components"
-        );
-        ensure!(
-            git(&root, &["rev-parse", "--show-prefix"])? == b"\n",
-            "expected the root of a Git checkout"
-        );
-        ensure!(
-            git(&root, &["ls-files", "--unmerged", "-z"])?.is_empty(),
-            "resolve unmerged checkout paths before deployment"
-        );
-        let raw = git(&root, &["ls-files", "--cached", "-z"])?;
-        let paths = raw
-            .split(|&x| x == 0)
-            .filter(|s| !s.is_empty())
-            .map(|s| PathBuf::from(OsStr::from_bytes(s)))
-            .collect();
-        Ok(Self {
-            root,
-            host,
-            paths,
-            home,
-        })
-    }
-    pub fn names(&self) -> BTreeSet<String> {
-        self.paths
+// Include ordinary dotfiles. Do not follow symlinks or open special files.
+fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        if [".git", ".hg", ".svn", ".DS_Store", "Thumbs.db"]
             .iter()
-            .filter(|p| {
-                p.parent() == Some(Path::new("profiles"))
-                    && p.extension() == Some(OsStr::new("toml"))
-            })
-            .filter_map(|p| p.file_stem()?.to_str())
-            .filter(|s| crate::model::identifier(s))
-            .map(String::from)
-            .collect()
-    }
-    fn regular(&self, relative: &Path) -> Result<PathBuf> {
-        ensure!(
-            valid_relative(relative) && self.paths.contains(relative),
-            "expected a tracked path: {}",
-            relative.display()
-        );
-        let p = self.root.join(relative);
-        ensure!(
-            p.is_file() && p.canonicalize()? == p && !p.is_symlink(),
-            "expected a regular source without symlinks: {}",
-            p.display()
-        );
-        Ok(p)
-    }
-    pub fn resolve(
-        &self,
-        platform: Platform,
-        names: &[String],
-        only: Option<Scope>,
-    ) -> Result<Deployment> {
-        let selected = if names.is_empty() {
-            &self.host.profiles
+            .any(|s| name.eq_ignore_ascii_case(s))
+            || name.as_bytes().starts_with(b"._")
+        {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            walk(&entry.path(), files)?;
+        } else if kind.is_file() {
+            files.push(entry.path());
         } else {
-            names
-        };
-        ensure!(!selected.is_empty(), "select at least one profile");
-        let available = self.names();
-        for n in selected {
-            ensure!(
-                available.contains(n),
-                "unknown profile {n:?} (see profile list)"
-            );
+            bail!(
+                "unexpected symlink or special file {}",
+                entry.path().display()
+            )
         }
-        let mut d = Deployment {
-            adopt: self.host.adopt_identical,
-            ..Default::default()
-        };
-        let mut sources = BTreeMap::new();
-        let mut seen = BTreeSet::new();
-        for name in selected {
-            if !seen.insert(name) {
-                continue;
-            }
-            let relative = PathBuf::from(format!("profiles/{name}.toml"));
-            let profile: Profile = read(&self.regular(&relative)?)?;
-            let origin = relative.display().to_string();
-            ensure!(
-                profile.schema_version == 1,
-                "{origin}: unsupported profile schema_version"
-            );
-            let mut applicable = false;
-            if only != Some(Scope::Files) {
-                match platform {
-                    Platform::Macos => {
-                        let packages = profile.packages;
-                        applicable = !packages.brew.is_empty() || !packages.brewfiles.is_empty();
-                        for (name, spec) in packages.brew {
-                            let list = if spec.cask {
-                                &mut d.brew.casks
-                            } else {
-                                &mut d.brew.formulae
-                            };
-                            if !list.contains(&name) {
-                                list.push(name);
-                            }
-                        }
-                        for file in packages.brewfiles {
-                            let path = self
-                                .regular(Path::new(&file))
-                                .with_context(|| origin.clone())?;
-                            d.brew.brewfiles.insert(
-                                path,
-                                self.host
-                                    .trusted_brewfiles
-                                    .get(&file)
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            );
-                        }
-                    }
-                    Platform::Fedora => {
-                        let (dnf, flatpak) = profile
-                            .packages
-                            .into_linux(profile.sources)
-                            .with_context(|| origin.clone())?;
-                        applicable = dnf != Dnf::default() || flatpak != Flatpaks::default();
-                        merge_packages(&mut d, dnf, flatpak, &origin, &mut sources)?;
-                    }
-                }
-            }
-            if only != Some(Scope::Packages) {
-                for (idx, file) in profile.files.into_iter().enumerate() {
-                    if let Some(arch) = &file.arch
-                        && !matches_arch(arch)?
-                    {
-                        continue;
-                    }
-                    if file.platform.is_some_and(|p| p != platform) {
-                        continue;
-                    }
-                    applicable = true;
-                    let label = format!("{origin} files[{}]", idx + 1);
-                    self.expand_file(&file, &label, &mut d.files)
-                        .with_context(|| label)?;
-                }
-            }
-            if !applicable && only.is_none() {
-                bail!("{origin}: no applicable declarations for this host")
-            }
-        }
-        check_destinations(&d.files, platform, &self.root)?;
-        Ok(d)
     }
-
-    fn expand_file(&self, file: &FileSpec, origin: &str, files: &mut Vec<Mapping>) -> Result<()> {
-        let rel = Path::new(&file.source);
-        ensure!(valid_relative(rel), "unsafe source {:?}", file.source);
-        let target = expand(&self.home, &file.target, false)?;
-        ensure!(
-            !target.starts_with(&self.root) && !self.root.starts_with(&target),
-            "destination overlaps checkout: {}",
-            target.display()
-        );
-        let mut add = |source: PathBuf, target: PathBuf, mode: Mode| {
-            if !files
-                .iter()
-                .any(|f| f.target == target && f.source == source && f.mode == mode)
-            {
-                files.push(Mapping {
-                    source,
-                    target,
-                    mode,
-                    origin: origin.to_owned(),
-                });
-            }
-        };
-        match file.mode {
-            Mode::Link | Mode::Copy => add(self.regular(rel)?, target, file.mode),
-            _ => {
-                let tree = self.root.join(rel);
-                ensure!(
-                    tree.is_dir() && tree.canonicalize()? == tree,
-                    "expected real source directory {}",
-                    tree.display()
-                );
-                let mut paths = self.paths.iter().filter(|p| p.starts_with(rel)).peekable();
-                ensure!(
-                    paths.peek().is_some(),
-                    "no tracked files under {}",
-                    tree.display()
-                );
-                if file.mode == Mode::LinkDirectory {
-                    add(tree, target, Mode::LinkDirectory);
-                } else {
-                    for path in paths {
-                        let child = path.strip_prefix(rel)?;
-                        let (suffix, mode) = match file.mode {
-                            Mode::CopyFlat => (
-                                Path::new(child.file_name().context("empty filename")?),
-                                Mode::Copy,
-                            ),
-                            Mode::CopyFiles => (child, Mode::Copy),
-                            _ => (child, Mode::Link),
-                        };
-                        add(self.root.join(path), target.join(suffix), mode);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
-fn check_destinations(files: &[Mapping], platform: Platform, root: &Path) -> Result<()> {
-    let mut paths = BTreeMap::new();
+fn check_destinations(files: &[Mapping], platform: Platform, protected: &[PathBuf]) -> Result<()> {
     let normalize = |path: &Path| {
-        let mut key = path.to_path_buf();
         if platform == Platform::Macos {
-            key = match key.to_str() {
+            match path.to_str() {
                 Some(s) => PathBuf::from(s.to_lowercase()),
-                None => PathBuf::from(key.as_os_str().to_ascii_lowercase()),
-            };
+                None => PathBuf::from(path.as_os_str().to_ascii_lowercase()),
+            }
+        } else {
+            path.to_owned()
         }
-        key
     };
-    let checkout = normalize(root);
+    let inputs = protected
+        .iter()
+        .map(|p| normalize(p))
+        .collect::<BTreeSet<_>>();
+    let mut paths = BTreeMap::new();
     for f in files {
         let key = normalize(&f.target);
-        ensure!(
-            !key.starts_with(&checkout) && !checkout.starts_with(&key),
-            "{}: destination overlaps checkout {}",
-            f.origin,
-            f.target.display()
-        );
+        for src in &inputs {
+            ensure!(
+                !key.starts_with(src) && !src.starts_with(&key),
+                "{}: destination {} overlaps input {}",
+                f.origin,
+                f.target.display(),
+                src.display()
+            );
+        }
         if let Some(other) = paths.insert(key, f) {
             bail!(
                 "destination collision at {} ({} and {})",
                 f.target.display(),
-                other.origin,
-                f.origin
+                f.origin,
+                other.origin
             )
         }
     }
@@ -454,52 +259,13 @@ fn check_destinations(files: &[Mapping], platform: Platform, root: &Path) -> Res
             if let Some(other) = paths.get(ancestor) {
                 bail!(
                     "overlapping destinations {} and {} ({} and {})",
-                    other.target.display(),
                     f.target.display(),
-                    other.origin,
-                    f.origin
+                    other.target.display(),
+                    f.origin,
+                    other.origin
                 )
             }
         }
     }
-    Ok(())
-}
-fn extend_unique<T: Eq>(dst: &mut Vec<T>, src: Vec<T>) {
-    for item in src {
-        if !dst.contains(&item) {
-            dst.push(item)
-        }
-    }
-}
-fn merge_packages(
-    dst: &mut Deployment,
-    dnf: Dnf,
-    flatpak: Flatpaks,
-    origin: &str,
-    owners: &mut BTreeMap<String, String>,
-) -> Result<()> {
-    extend_unique(&mut dst.dnf.packages, dnf.packages);
-    extend_unique(&mut dst.dnf.groups, dnf.groups);
-    extend_unique(&mut dst.dnf.copr, dnf.copr);
-    macro_rules! merge {
-        ($provider:ident,$field:ident,$key:ident) => {
-            for item in $provider.$field {
-                let key = format!("{} {}", stringify!($field), item.$key);
-                if let Some(other) = owners.get(&key) {
-                    ensure!(
-                        dst.$provider.$field.contains(&item),
-                        "conflicting {key} in {other} and {origin}"
-                    );
-                } else {
-                    owners.insert(key, origin.to_owned());
-                    dst.$provider.$field.push(item);
-                }
-            }
-        };
-    }
-    merge!(dnf, repos, id);
-    merge!(dnf, rpms, name);
-    merge!(flatpak, remotes, name);
-    merge!(flatpak, apps, id);
     Ok(())
 }

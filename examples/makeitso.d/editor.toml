@@ -1,0 +1,10 @@
+# Sources are relative to this file. Targets use the deployed user's home.
+[[files]]
+mode = "link-files"
+source = "../config/editor"
+target = "${XDG_CONFIG_HOME}/editor"
+
+[[files]]
+mode = "copy"
+source = "../config/editor/preferences.toml"
+target = "${XDG_DATA_HOME}/editor/example.toml"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# File-only rehearsal in a throwaway home. No package manager or network.
+# Deploy the examples under a throwaway home with no Git or package commands.
 set -eu
 cd "$(dirname "$0")/.."
 exe="$PWD/target/release/makeitso"
@@ -8,23 +8,20 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 HOME=$(cd "$tmp" && pwd -P)
 export HOME
-export GIT_CONFIG_NOSYSTEM=1
-unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_BIN_HOME GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-repo=$HOME/.config/dotfiles
-mkdir -p "$repo"
-cp -R examples/profiles examples/config "$repo/"
-echo 'Create a host config in a temporary home (removed on exit)'
+unset MAKEITSO_CONFIG XDG_CONFIG_HOME XDG_DATA_HOME XDG_BIN_HOME
+echo 'Create a temporary manifest and add the example files'
 "$exe" init
-git -C "$repo" init --quiet
-git -C "$repo" add profiles config
-echo 'List available profiles'
-"$exe" profile list
-echo 'Preview base files'
+root=$HOME/.config/dotfiles
+cp -R examples/config examples/makeitso.d examples/makeitso.toml "$root/"
+echo 'Preview one link and one copy'
 "$exe" plan --only files
 echo 'Deploy them in the temporary home'
 "$exe" apply --only files
-echo 'Verify the results'
+echo 'Check the results'
 "$exe" status --only files --verbose
-"$exe" apply --only files >"$HOME/repeat"
-[ ! -s "$HOME/repeat" ]
+test -L "$HOME/.config/editor/preferences.toml"
+test ! -L "$HOME/.local/share/editor/example.toml"
+cmp "$HOME/.config/editor/preferences.toml" "$HOME/.local/share/editor/example.toml"
+"$exe" apply --only files >"$tmp/repeat"
+test ! -s "$tmp/repeat"
 echo 'Second apply made no changes.'

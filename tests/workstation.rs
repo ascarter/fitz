@@ -15,14 +15,11 @@ struct Home {
 }
 
 const BASE: &str = r#"
-schema_version = 1
-[packages.brew]
-alpha = {}
-beta = {}
-gamma = { cask = true }
-[packages.dnf]
-alpha = {}
-beta = {}
+[packages]
+alpha = "latest"
+beta = "latest"
+[brew.casks]
+gamma = "latest"
 [[files]]
 mode = "link-files"
 source = "config/editor"
@@ -44,27 +41,24 @@ impl Home {
         let repo = root.join("dot files");
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
-        for tool in ["git", "diff"] {
-            symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();
-        }
+        symlink("/usr/bin/diff", bin.join("diff")).unwrap();
         let h = Self {
             _temp: tmp,
             root,
             repo,
             bin,
         };
-        h.put("dot files/profiles/base.toml", BASE);
+        h.put("dot files/makeitso.toml", BASE);
         h.put("dot files/config/editor/init", "hello\n");
         h.put("dot files/config/editor/nested/x", "config\n");
         h.put("dot files/fonts/Nested/My Font.otf", "font");
         h.put("dot files/extras/skill", "text");
         h.put("installed", "alpha\n");
         h.put("events", "");
-        h.put(".config/makeitso/config.toml","schema_version=1\nprofiles=['base']\nadopt_identical=true\n[repository]\npath='~/dot files'\n");
-        h.git(&["init", "-q"]);
-        h.track();
-        h.put("dot files/config/editor/local", "ignore");
-        h.put("dot files/profiles/ignored.toml", "invalid syntax");
+        h.put("dot files/config/editor/.hidden", "visible");
+        h.put("dot files/config/editor/.git/HEAD", "metadata");
+        h.put("dot files/config/editor/.DS_Store", "metadata");
+        h.put("dot files/ignored.toml", "invalid syntax");
         h.stub(
             "brew",
             r#"
@@ -91,30 +85,6 @@ printf '%s\n' "$@" >> "$HOME/installed""#,
         );
         h
     }
-    fn git(&self, args: &[&str]) {
-        assert!(
-            Command::new("/usr/bin/git")
-                .args(args)
-                .current_dir(&self.repo)
-                .env_clear()
-                .env("HOME", &self.root)
-                .env("PATH", "/usr/bin:/bin")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-    fn track(&self) {
-        self.git(&[
-            "add",
-            "profiles/base.toml",
-            "config/editor/init",
-            "config/editor/nested/x",
-            "fonts",
-            "extras",
-        ]);
-    }
     fn put(&self, path: &str, data: &str) {
         let p = self.root.join(path);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -135,6 +105,7 @@ printf '%s\n' "$@" >> "$HOME/installed""#,
             .env_clear()
             .env("HOME", &self.root)
             .env("PATH", &self.bin)
+            .env("MAKEITSO_CONFIG", self.repo.join("makeitso.toml"))
             .env("GIT_CONFIG_NOSYSTEM", "1");
         cmd
     }
@@ -185,7 +156,7 @@ fn simulated_host() {
         "status" => Action::Status,
         _ => panic!(),
     };
-    match makeitso::run(platform, None, &[], None, action, false) {
+    match makeitso::run(platform, None, None, action, false) {
         Ok(true) => std::process::exit(0),
         Ok(false) => std::process::exit(1),
         Err(err) => {
@@ -216,7 +187,9 @@ fn both_platforms() {
         };
         assert_eq!(h.read("events"), expected);
         assert!(h.root.join(".config/editor/nested/x").is_symlink());
-        assert!(!h.root.join(".config/editor/local").exists());
+        assert_eq!(h.read(".config/editor/.hidden"), "visible");
+        assert!(!h.root.join(".config/editor/.DS_Store").exists());
+        assert!(!h.root.join(".config/editor/.git").exists());
         assert_eq!(h.read("My Fonts/My Font.otf"), "font");
         assert_eq!(
             fs::read_link(h.root.join("skills/directory")).unwrap(),
@@ -228,7 +201,6 @@ fn both_platforms() {
         h.put("dot files/config/editor/init", "edited");
         assert_eq!(h.read(".config/editor/init"), "edited");
         h.put("dot files/config/editor/new", "new");
-        h.git(&["add", "config/editor/new"]);
         h.simulated(os, "apply", 0);
         assert_eq!(h.read(".config/editor/new"), "new");
         h.put("My Fonts/My Font.otf", "local");
@@ -244,24 +216,23 @@ fn bad_inputs_and_collisions() {
         ("schema_version=2", "schema_version"),
         ("schema_version=1\nunknown=true", "unknown field"),
         (
-            "schema_version=1\n[packages.brew]\n'--force'={}",
+            "schema_version=1\n[brew.packages]\n'--force'={}",
             "invalid Homebrew",
         ),
         (
             "schema_version=1\n[[files]]\nmode='link'\nsource='../escape'\ntarget='~/target'",
-            "unsafe source",
+            "missing source",
         ),
         (
             "schema_version=1\n[[files]]\nmode='link'\nsource='extras/skill'\ntarget='~/../escape'",
             "unsafe path",
         ),
     ] {
-        h.put("dot files/profiles/base.toml", extra);
+        h.put("dot files/makeitso.toml", extra);
         assert!(h.simulated("mac", "apply", 1).1.contains(diagnostic));
     }
-    h.put("dot files/profiles/base.toml", BASE);
+    h.put("dot files/makeitso.toml", BASE);
     h.put("dot files/fonts/Other/my font.otf", "other");
-    h.track();
     assert!(h.simulated("mac", "apply", 1).1.contains("collision"));
     assert_eq!(h.read("events"), "");
 }
@@ -270,6 +241,7 @@ fn bad_inputs_and_collisions() {
 fn refuse_wrong_links_and_symlink_parents() {
     let h = Home::new();
     symlink(&h.bin, h.root.join("My Fonts")).unwrap();
+    fs::create_dir(h.root.join(".config")).unwrap();
     symlink("absent", h.root.join(".config/editor")).unwrap();
     let errors = h.simulated("mac", "apply", 1).1;
     assert!(errors.contains("My Fonts") && errors.contains("editor"));
@@ -296,8 +268,8 @@ fn native_cli() {
     if Platform::detect().is_err() {
         return;
     }
-    assert_eq!(h.cli(&["profile", "list"], 0).0, "base\n");
-    h.cli(&["plan", "--profile", "base", "--profile", "missing"], 1);
+    h.cli(&["profile", "list"], 2);
+    h.cli(&["plan", "--profile", "base"], 2);
     h.cli(&["apply", "--only", "files"], 0);
     assert_eq!(h.read("events"), "");
     assert_eq!(h.cli(&["status", "--only", "files"], 0).0, "");
@@ -312,23 +284,21 @@ fn brewfile_trust_is_local_and_content_bound() {
     use sha2::{Digest, Sha256};
     let h = Home::new();
     h.put(
-        "dot files/profiles/base.toml",
-        "schema_version=1\n[packages]\nbrewfiles=['Brewfile']",
+        "dot files/makeitso.toml",
+        "schema_version=1\n[brew]\nbrewfiles=['Brewfile']",
     );
     h.put("dot files/Brewfile", "fixture");
-    h.git(&["add", "Brewfile"]);
     h.stub(
         "brew",
         r#"test "$1 $2" = "bundle check"; echo checked >> "$HOME/events""#,
     );
     h.simulated("mac", "plan", 1);
     assert_eq!(h.read("events"), "");
-    let config = ".config/makeitso/config.toml";
     h.put(
-        config,
+        ".config/makeitso/trust.toml",
         &format!(
-            "{}\n[trusted_brewfiles]\nBrewfile='{:x}'",
-            h.read(config),
+            "[brewfiles]\n'{}'='{:x}'",
+            h.repo.join("Brewfile").display(),
             Sha256::digest("fixture")
         ),
     );
@@ -342,23 +312,22 @@ fn brewfile_trust_is_local_and_content_bound() {
 fn fedora_source_order_and_repeat_apply() {
     let h = Home::new();
     h.put(
-        "dot files/profiles/base.toml",
+        "dot files/makeitso.toml",
         r#"
 schema_version=1
-[packages.dnf]
+[dnf.packages]
 alpha={}
 beta={}
 "@tools"={}
-[sources.dnf]
-copr=["team/editor"]
-[[sources.dnf.repos]]
-id="vendor"
+[dnf.sources]
+community={copr="team/editor"}
+[dnf.sources.vendor]
 url="https://example.org/vendor.repo"
-baseurl="https://example.org/packages"
-[packages.flatpak.remotes.apps]
+expected_url="https://example.org/packages"
+[flatpak.sources.apps]
 url="https://example.org/apps.flatpakrepo"
-repo_url="https://example.org/apps"
-[packages.flatpak.apps]
+expected_url="https://example.org/apps"
+[flatpak.packages]
 "org.example.Editor" = {remote="apps"}
 "#,
     );
@@ -423,13 +392,13 @@ esac"#);
 #[test]
 fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
     let h = Home::new();
-    let profile = format!(
-        "schema_version=1\n[packages.dnf.demo]\nurl='https://example.org/demo.rpm'\narch='{}'\n",
+    let manifest = format!(
+        "schema_version=1\n[dnf.packages.demo]\nurl='https://example.org/demo.rpm'\narch='{}'\n",
         env::consts::ARCH
     );
     h.put(
-        "dot files/profiles/base.toml",
-        &format!("{profile}sha256='{}'", "0".repeat(64)),
+        "dot files/makeitso.toml",
+        &format!("{manifest}sha256='{}'", "0".repeat(64)),
     );
     h.stub("curl", r#"printf fake >"$9""#);
     h.stub("rpm", r#"if [ "$1" = -qp ]; then printf wrong; fi"#);
@@ -438,7 +407,7 @@ fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
             .1
             .contains("digest mismatch")
     );
-    h.put("dot files/profiles/base.toml", &profile);
+    h.put("dot files/makeitso.toml", &manifest);
     assert!(h.simulated("fedora", "apply", 1).1.contains("identity"));
     assert_eq!(h.read("events"), "");
 }
@@ -473,49 +442,31 @@ esac"#,
 }
 
 #[test]
-fn scope_and_default_adoption_policy() {
+fn automatic_adoption_preserves_hard_links() {
     let h = Home::new();
-    h.put(
-        ".config/makeitso/config.toml",
-        "schema_version=1\nprofiles=['base']\n[repository]\npath='~/dot files'",
-    );
     h.put(".config/editor/init", "hello\n");
-    assert!(
-        h.simulated("mac", "apply", 1)
-            .1
-            .contains("adoption disabled")
-    );
-    assert!(!h.root.join(".config/editor/init").is_symlink());
+    fs::hard_link(h.root.join(".config/editor/init"), h.root.join("backup")).unwrap();
+    assert!(h.simulated("mac", "apply", 1).1.contains("hard link"));
     assert_eq!(h.read("events"), "");
+    fs::remove_file(h.root.join("backup")).unwrap();
+    assert!(h.simulated("mac", "plan", 0).0.contains("adopt"));
+    h.simulated("mac", "apply", 0);
+    assert!(h.root.join(".config/editor/init").is_symlink());
 }
 
 #[test]
-fn checkout_boundaries_and_profile_selection() {
+fn file_targets_may_not_clobber_sources_or_trust() {
     let h = Home::new();
-    h.put(
-        "dot files/profiles/base.toml",
-        r#"
-schema_version=1
-[[files]]
-source="extras/skill"
-target="~/DOT FILES/untracked"
-mode="link"
-"#,
-    );
-    assert!(
-        h.simulated("mac", "apply", 1)
-            .1
-            .contains("overlaps checkout")
-    );
-    h.put(
-        "dot files/profiles/other.toml",
-        "schema_version=1\n[packages.brew]\nother={}",
-    );
-    h.git(&["add", "profiles/other.toml"]);
-    if Platform::detect().ok() == Some(Platform::Macos) {
-        let (plan, _) = h.cli(&["plan", "--profile", "other", "--profile", "other"], 0);
-        assert_eq!(plan.matches("brew formula other").count(), 1);
-        h.cli(&["plan"], 1);
+    for target in [
+        "~/DOT FILES/extras/skill",
+        "~/dot files/makeitso.toml",
+        "~/.config/makeitso/trust.toml",
+    ] {
+        h.put(
+            "dot files/makeitso.toml",
+            &format!("[[files]]\nsource='extras/skill'\nmode='link'\ntarget='{target}'"),
+        );
+        assert!(h.simulated("mac", "apply", 1).1.contains("overlaps input"));
     }
 }
 
@@ -527,28 +478,23 @@ fn ignored_architecture_and_conflicting_source_definitions() {
     } else {
         "x86_64"
     };
-    let profile = format!(
-        "schema_version=1\n[packages.dnf]\nalpha={{}}\n[packages.dnf.vendor]\narch='{other}'\nurl='https://example.org/a.rpm'"
+    let manifest = format!(
+        "schema_version=1\n[dnf.packages]\nalpha={{}}\n[dnf.packages.vendor]\narch='{other}'\nurl='https://example.org/a.rpm'"
     );
-    h.put("dot files/profiles/base.toml", &profile);
+    h.put("dot files/makeitso.toml", &manifest);
     h.simulated("fedora", "status", 0);
-    let declaration =
-        "schema_version=1\n[[sources.dnf.repos]]\nid='editor'\nbaseurl='https://example.org/r'\n";
+    let declaration = "[dnf.sources.editor]\nexpected_url='https://example.org/r'\n";
     h.put(
-        "dot files/profiles/base.toml",
+        "dot files/a.toml",
         &format!("{declaration}url='https://example.org/1.repo'"),
     );
     h.put(
-        "dot files/profiles/other.toml",
+        "dot files/b.toml",
         &format!("{declaration}url='https://example.org/2.repo'"),
     );
-    h.git(&["add", "profiles/other.toml"]);
-    h.put(
-        ".config/makeitso/config.toml",
-        "schema_version=1\nprofiles=['base','other']\n[repository]\npath='~/dot files'",
-    );
+    h.put("dot files/makeitso.toml", "include=['a.toml','b.toml']");
     let (_, err) = h.simulated("fedora", "apply", 1);
-    assert!(err.contains("profiles/base.toml") && err.contains("profiles/other.toml"));
+    assert!(err.contains("a.toml") && err.contains("b.toml"));
     assert_eq!(h.read("events"), "");
 }
 
@@ -562,17 +508,16 @@ fn native_arch_package_selection_and_repository_expansion() {
         "aarch64"
     };
     h.put(
-        "dot files/profiles/base.toml",
+        "dot files/makeitso.toml",
         &format!(
             r#"
 schema_version=1
-[packages.dnf]
+[dnf.packages]
 native={{arch="{arch}"}}
 foreign={{arch="{other}"}}
-[[sources.dnf.repos]]
-id="repo"
+[dnf.sources.repo]
 url="https://example.org/source.repo"
-baseurl="https://example.org/packages/$basearch"
+expected_url="https://example.org/packages/$basearch"
 "#
         ),
     );
@@ -582,40 +527,14 @@ baseurl="https://example.org/packages/$basearch"
 }
 
 #[test]
-fn init_creates_config_once_without_touching_checkout() {
+fn init_preserves_existing_manifest_and_respects_explicit_path() {
     let h = Home::new();
-    let config = ".config/makeitso/config.toml";
-    let old = h.read(config);
     h.cli(&["init"], 1);
-    assert_eq!(h.read(config), old);
-    fs::remove_file(h.root.join(config)).unwrap();
-    h.cli(&["init", "--profile", "../bad"], 1);
-    h.cli(&["init", "--repository", "relative/path"], 1);
-    h.cli(&["init"], 0);
-    let settings: toml::Value = toml::from_str(&h.read(config)).unwrap();
-    assert_eq!(settings["profiles"][0].as_str(), Some("base"));
-    assert_eq!(
-        settings["repository"]["path"].as_str(),
-        Some("${XDG_CONFIG_HOME}/dotfiles")
-    );
-    assert_eq!(settings["adopt_identical"].as_bool(), Some(false));
-    assert!(!h.root.join(".config/dotfiles").exists());
-    h.cli(
-        &[
-            "init",
-            "--config",
-            "new.toml",
-            "--repository",
-            "~/dot files",
-            "--profile",
-            "base",
-            "--profile",
-            "desktop",
-        ],
-        0,
-    );
-    let custom: toml::Value = toml::from_str(&h.read("new.toml")).unwrap();
-    assert_eq!(custom["profiles"][1].as_str(), Some("desktop"));
+    assert_eq!(h.read("dot files/makeitso.toml"), BASE);
+    h.cli(&["init", "--config", "new.toml"], 0);
+    let settings: toml::Value = toml::from_str(&h.read("new.toml")).unwrap();
+    assert_eq!(settings.as_table().unwrap().len(), 1);
+    assert!(settings["packages"].as_table().unwrap().is_empty());
     assert_eq!(h.read("events"), "");
 }
 
@@ -624,13 +543,14 @@ fn init_honors_xdg_and_rejects_existing_symlink() {
     let h = Home::new();
     let run = || {
         h.cmd(Command::new(env!("CARGO_BIN_EXE_makeitso")))
+            .env_remove("MAKEITSO_CONFIG")
             .env("XDG_CONFIG_HOME", h.root.join("custom"))
             .arg("init")
             .output()
             .unwrap()
     };
     checked(run(), 0);
-    let config = h.root.join("custom/makeitso/config.toml");
+    let config = h.root.join("custom/dotfiles/makeitso.toml");
     assert!(config.is_file());
     fs::remove_file(&config).unwrap();
     symlink(h.root.join("absent"), &config).unwrap();
@@ -642,12 +562,12 @@ fn init_honors_xdg_and_rejects_existing_symlink() {
 fn flatpak_only_never_runs_dnf_or_rpm() {
     let h = Home::new();
     h.put(
-        "dot files/profiles/base.toml",
+        "dot files/makeitso.toml",
         r#"schema_version=1
-[packages.flatpak.remotes.apps]
+[flatpak.sources.apps]
 url="https://example.org/apps.flatpakrepo"
-repo_url="https://example.org/apps"
-[packages.flatpak.apps]
+expected_url="https://example.org/apps"
+[flatpak.packages]
 "org.example.Editor" = {remote="apps"}"#,
     );
     for tool in ["rpm", "dnf", "sudo"] {
@@ -667,26 +587,26 @@ esac"#,
 #[test]
 fn dnf_variants_and_invalid_options() {
     let h = Home::new();
-    let profile = "dot files/profiles/base.toml";
+    let manifest = "dot files/makeitso.toml";
     for bad in [
         "[]",
         "[{arch='aarch64'}, {arch='aarch64'}]",
         "[{}, {arch='x86_64'}]",
-        "{version='latest'}",
+        "{version='2.0'}",
         "{arch='arm64'}",
         "{sha256='bad'}",
         "{url='http://example.org'}",
     ] {
         h.put(
-            profile,
-            &format!("schema_version=1\n[packages.dnf]\ndemo={bad}"),
+            manifest,
+            &format!("schema_version=1\n[dnf.packages]\ndemo={bad}"),
         );
         h.simulated("fedora", "apply", 1);
     }
     h.put(
-        profile,
+        manifest,
         r#"schema_version=1
-[packages.dnf]
+[dnf.packages]
 demo = [
  {arch="x86_64",url="https://example.org/x86_64.rpm"},
  {arch="aarch64",url="https://example.org/aarch64.rpm"},
@@ -701,5 +621,81 @@ demo = [
     );
     h.stub("rpm", r#"if [ "$1" = -qp ]; then printf wrong; fi"#);
     assert!(h.simulated("fedora", "apply", 1).1.contains("identity"));
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn nested_includes_globs_are_lexical_local_and_unique() {
+    let h = Home::new();
+    h.put(
+        "dot files/makeitso.toml",
+        "include=['parts/*.toml','parts/b.toml']",
+    );
+    h.put("dot files/parts/.ignored.toml", "invalid");
+    h.put("dot files/parts/b.toml","include=['../shared.toml']\n[[files]]\nsource='../extras/skill'\ntarget='~/second'\nmode='link'");
+    h.put("dot files/shared.toml", "[packages]\nalpha='latest'");
+    h.put(
+        "dot files/parts/a.toml",
+        "[[files]]\nsource='../config/editor/init'\ntarget='~/first'\nmode='copy'",
+    );
+    let plan = h.simulated("mac", "plan", 0).0;
+    assert!(plan.find("~/first").unwrap() < plan.find("~/second").unwrap());
+    assert_eq!(plan.matches("~/second").count(), 1);
+    h.simulated("mac", "apply", 0);
+    assert_eq!(h.read("first"), "hello\n");
+    assert_eq!(
+        fs::read_link(h.root.join("second")).unwrap(),
+        h.repo.join("extras/skill")
+    );
+    h.simulated("mac", "status", 0);
+}
+
+#[test]
+fn bad_includes_and_file_collisions_prevent_installation() {
+    let h = Home::new();
+    for (child, expected) in [
+        ("include=['../makeitso.toml']", "circular include"),
+        ("include=['missing.toml']", "missing.toml"),
+        ("include=['**/*.toml']", "one '*'"),
+        (
+            "[[files]]\nmode='link'\nsource='../extras/skill'\ntarget='~/out'",
+            "collision",
+        ),
+        (
+            "[[files]]\nmode='link'\nsource='../extras/skill'\ntarget='~/out/sub'",
+            "overlapping",
+        ),
+        ("some_setting=true", "unknown field"),
+    ] {
+        h.put("dot files/makeitso.toml","include=['parts/extra.toml']\n[packages]\nbeta='latest'\n[[files]]\nmode='copy'\nsource='config/editor/init'\ntarget='~/out'");
+        h.put("dot files/parts/extra.toml", child);
+        let err = h.simulated("mac", "apply", 1).1;
+        assert!(
+            err.contains(expected) && err.contains("extra.toml"),
+            "{err}"
+        );
+        assert!(!h.root.join("out").exists());
+        assert_eq!(h.read("events"), "");
+    }
+}
+
+#[test]
+fn refuse_symlink_inputs_and_special_files_before_packages() {
+    let h = Home::new();
+    let link = h.repo.join("config/editor/loop");
+    symlink(&h.repo, &link).unwrap();
+    assert!(h.simulated("mac", "apply", 1).1.contains("symlink"));
+    fs::remove_file(&link).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(h.repo.join("config/editor/pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(h.simulated("mac", "apply", 1).1.contains("special file"));
+    symlink("ignored.toml", h.repo.join("other.toml")).unwrap();
+    h.put("dot files/makeitso.toml", "include=['other.toml']");
+    assert!(h.simulated("mac", "apply", 1).1.contains("symlink"));
     assert_eq!(h.read("events"), "");
 }
