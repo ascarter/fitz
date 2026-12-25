@@ -1,0 +1,16 @@
+[package]
+name = "makeitso"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Declarative workstation provisioning for macOS and Fedora"
+repository = "https://github.com/ascarter/makeitso"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+tempfile = "3"
+sha2 = "0.10"
+rustix = { version = "1", features = ["fs", "process"] }

@@ -1,0 +1,551 @@
+//! Child processes isolate environment changes even under parallel cargo test.
+use makeitso::{Action, Platform};
+use std::{
+    env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+struct Home {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    bin: PathBuf,
+}
+
+const BASE: &str = r#"
+schema_version = 1
+[brew]
+formulae = ["alpha", "beta"]
+casks = ["gamma"]
+[dnf]
+packages = ["alpha", "beta"]
+[[files]]
+mode = "link-files"
+source = "config/editor"
+target = "${XDG_CONFIG_HOME}/editor"
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "~/My Fonts"
+[[files]]
+mode = "link-directory"
+source = "extras"
+target = "~/skills/directory"
+"#;
+
+impl Home {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("dot files");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        for tool in ["git", "diff"] {
+            symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();
+        }
+        let h = Self {
+            _temp: tmp,
+            root,
+            repo,
+            bin,
+        };
+        h.put("dot files/roles/base.toml", BASE);
+        h.put("dot files/config/editor/init", "hello\n");
+        h.put("dot files/config/editor/nested/x", "config\n");
+        h.put("dot files/fonts/Nested/My Font.otf", "font");
+        h.put("dot files/extras/skill", "text");
+        h.put("installed", "alpha\n");
+        h.put("events", "");
+        h.put(".config/makeitso/config.toml","schema_version=1\nroles=['base']\nadopt_identical=true\n[repository]\npath='~/dot files'\n");
+        h.git(&["init", "-q"]);
+        h.track();
+        h.put("dot files/config/editor/local", "ignore");
+        h.put("dot files/roles/ignored.toml", "invalid syntax");
+        h.stub(
+            "brew",
+            r#"
+case "$1" in
+ list) test "$3" = -1; /bin/cat "$HOME/installed" ;;
+ install) echo "$*" >> "$HOME/events"; shift 2; printf '%s\n' "$@" >> "$HOME/installed" ;;
+ *) exit 99 ;;
+esac"#,
+        );
+        h.stub(
+            "rpm",
+            r#"
+test "$1" = -qa
+while read -r item; do printf '%s\tnoarch\n' "$item"; done < "$HOME/installed""#,
+        );
+        h.stub("dnf", "exit 99");
+        h.stub(
+            "sudo",
+            r#"
+echo "$*" >> "$HOME/events"
+test "$1 $2" = 'dnf install'
+shift 2
+printf '%s\n' "$@" >> "$HOME/installed""#,
+        );
+        h
+    }
+    fn git(&self, args: &[&str]) {
+        assert!(
+            Command::new("/usr/bin/git")
+                .args(args)
+                .current_dir(&self.repo)
+                .env_clear()
+                .env("HOME", &self.root)
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fn track(&self) {
+        self.git(&[
+            "add",
+            "roles/base.toml",
+            "config/editor/init",
+            "config/editor/nested/x",
+            "fonts",
+            "extras",
+        ]);
+    }
+    fn put(&self, path: &str, data: &str) {
+        let p = self.root.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, data).unwrap()
+    }
+    fn stub(&self, name: &str, data: &str) {
+        self.put(
+            &format!("bin/{name}"),
+            &format!("#!/bin/sh\nset -eu\n{data}\n"),
+        );
+        fs::set_permissions(self.bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.root.join(path)).unwrap()
+    }
+    fn cmd(&self, mut cmd: Command) -> Command {
+        cmd.current_dir(&self.root)
+            .env_clear()
+            .env("HOME", &self.root)
+            .env("PATH", &self.bin)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        cmd
+    }
+    fn cli(&self, args: &[&str], code: i32) -> (String, String) {
+        let cmd = self
+            .cmd(Command::new(env!("CARGO_BIN_EXE_makeitso")))
+            .args(args)
+            .output()
+            .unwrap();
+        checked(cmd, code)
+    }
+    fn simulated(&self, platform: &str, action: &str, code: i32) -> (String, String) {
+        let out = self
+            .cmd(Command::new(env::current_exe().unwrap()))
+            .args(["--exact", "simulated_host", "--nocapture"])
+            .env("TEST_HOST", platform)
+            .env("TEST_ACTION", action)
+            .output()
+            .unwrap();
+        checked(out, code)
+    }
+}
+fn checked(out: Output, code: i32) -> (String, String) {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "stdout {stdout}\nstderr {stderr}"
+    );
+    (stdout.into_owned(), stderr.into_owned())
+}
+
+// Only this test harness accepts a simulated platform. No production override.
+#[test]
+fn simulated_host() {
+    let Ok(os) = env::var("TEST_HOST") else {
+        return;
+    };
+    let platform = match os.as_str() {
+        "mac" => Platform::Macos,
+        "fedora" => Platform::Fedora,
+        _ => panic!(),
+    };
+    let action = match env::var("TEST_ACTION").unwrap().as_str() {
+        "plan" => Action::Plan { diff: true },
+        "apply" => Action::Apply,
+        "status" => Action::Status,
+        _ => panic!(),
+    };
+    match makeitso::run(platform, None, &[], None, action, false) {
+        Ok(true) => std::process::exit(0),
+        Ok(false) => std::process::exit(1),
+        Err(err) => {
+            eprintln!("{err:#}");
+            std::process::exit(1)
+        }
+    }
+}
+#[test]
+fn both_platforms() {
+    for os in ["mac", "fedora"] {
+        let h = Home::new();
+        h.put(".config/editor/nested/x", "private\n");
+        let (plan, errors) = h.simulated(os, "plan", 1);
+        assert!(plan.contains("beta") && plan.contains("editor/init"));
+        assert!(errors.contains("-private") && errors.contains("+config"));
+        h.simulated(os, "apply", 1);
+        assert_eq!(h.read("events"), "");
+        assert!(!h.root.join(".config/editor/init").exists());
+        assert_eq!(h.read(".config/editor/nested/x"), "private\n");
+        h.put(".config/editor/nested/x", "config\n");
+        h.simulated(os, "status", 1);
+        h.simulated(os, "apply", 0);
+        let expected = if os == "mac" {
+            "install --formula beta\ninstall --cask gamma\n"
+        } else {
+            "dnf install beta\n"
+        };
+        assert_eq!(h.read("events"), expected);
+        assert!(h.root.join(".config/editor/nested/x").is_symlink());
+        assert!(!h.root.join(".config/editor/local").exists());
+        assert_eq!(h.read("My Fonts/My Font.otf"), "font");
+        assert_eq!(
+            fs::read_link(h.root.join("skills/directory")).unwrap(),
+            h.repo.join("extras")
+        );
+        h.simulated(os, "status", 0);
+        h.simulated(os, "apply", 0);
+        assert_eq!(h.read("events"), expected);
+        h.put("dot files/config/editor/init", "edited");
+        assert_eq!(h.read(".config/editor/init"), "edited");
+        h.put("dot files/config/editor/new", "new");
+        h.git(&["add", "config/editor/new"]);
+        h.simulated(os, "apply", 0);
+        assert_eq!(h.read(".config/editor/new"), "new");
+        h.put("My Fonts/My Font.otf", "local");
+        h.simulated(os, "apply", 1);
+        assert_eq!(h.read("My Fonts/My Font.otf"), "local");
+    }
+}
+
+#[test]
+fn bad_inputs_and_collisions() {
+    let h = Home::new();
+    for (extra, diagnostic) in [
+        ("schema_version=2", "schema_version"),
+        ("schema_version=1\nunknown=true", "unknown field"),
+        (
+            "schema_version=1\n[brew]\nformulae=['--force']",
+            "invalid Homebrew",
+        ),
+        (
+            "schema_version=1\n[[files]]\nmode='link'\nsource='../escape'\ntarget='~/target'",
+            "unsafe source",
+        ),
+        (
+            "schema_version=1\n[[files]]\nmode='link'\nsource='extras/skill'\ntarget='~/../escape'",
+            "unsafe path",
+        ),
+    ] {
+        h.put("dot files/roles/base.toml", extra);
+        assert!(h.simulated("mac", "apply", 1).1.contains(diagnostic));
+    }
+    h.put("dot files/roles/base.toml", BASE);
+    h.put("dot files/fonts/Other/my font.otf", "other");
+    h.track();
+    assert!(h.simulated("mac", "apply", 1).1.contains("collision"));
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn refuse_wrong_links_and_symlink_parents() {
+    let h = Home::new();
+    symlink(&h.bin, h.root.join("My Fonts")).unwrap();
+    symlink("absent", h.root.join(".config/editor")).unwrap();
+    let errors = h.simulated("mac", "apply", 1).1;
+    assert!(errors.contains("My Fonts") && errors.contains("editor"));
+    assert_eq!(h.read("events"), "");
+    assert!(!h.bin.join("My Font.otf").exists());
+}
+#[test]
+fn fail_closed_on_queries_and_native_failures() {
+    let h = Home::new();
+    h.stub("brew", "echo failed >&2; exit 4");
+    assert!(h.simulated("mac", "apply", 1).1.contains("failed"));
+    h.stub("sudo", "exit 6");
+    assert!(h.simulated("fedora", "apply", 1).1.contains('6'));
+    h.stub("rpm", "exit 5");
+    assert!(h.simulated("fedora", "apply", 1).1.contains('5'));
+    assert!(!h.root.join(".config/editor/init").exists());
+}
+
+#[test]
+fn native_cli() {
+    let h = Home::new();
+    assert!(h.cli(&["--help"], 0).0.contains("makeitso"));
+    h.cli(&["plan", "--bogus"], 2);
+    if Platform::detect().is_err() {
+        return;
+    }
+    assert_eq!(h.cli(&["roles", "list"], 0).0, "base\n");
+    h.cli(&["plan", "--role", "base", "--role", "missing"], 1);
+    h.cli(&["apply", "--only", "files"], 0);
+    assert_eq!(h.read("events"), "");
+    assert_eq!(h.cli(&["status", "--only", "files"], 0).0, "");
+    h.cli(&["status"], 1);
+    h.cli(&["apply"], 0);
+    assert_eq!(h.cli(&["apply"], 0).0, "");
+    assert_eq!(h.cli(&["status"], 0).0, "");
+}
+
+#[test]
+fn brewfile_trust_is_local_and_content_bound() {
+    use sha2::{Digest, Sha256};
+    let h = Home::new();
+    h.put(
+        "dot files/roles/base.toml",
+        "schema_version=1\n[brew]\nbrewfiles=['Brewfile']",
+    );
+    h.put("dot files/Brewfile", "fixture");
+    h.git(&["add", "Brewfile"]);
+    h.stub(
+        "brew",
+        r#"test "$1 $2" = "bundle check"; echo checked >> "$HOME/events""#,
+    );
+    h.simulated("mac", "plan", 1);
+    assert_eq!(h.read("events"), "");
+    let config = ".config/makeitso/config.toml";
+    h.put(
+        config,
+        &format!(
+            "{}\n[trusted_brewfiles]\nBrewfile='{:x}'",
+            h.read(config),
+            Sha256::digest("fixture")
+        ),
+    );
+    h.simulated("mac", "plan", 0);
+    h.put("dot files/Brewfile", "changed");
+    h.simulated("mac", "plan", 1);
+    assert_eq!(h.read("events"), "checked\n");
+}
+
+#[test]
+fn fedora_source_order_and_repeat_apply() {
+    let h = Home::new();
+    h.put(
+        "dot files/roles/base.toml",
+        r#"
+schema_version=1
+[dnf]
+packages=["alpha", "beta","beta"]
+groups=["tools"]
+copr=["team/editor"]
+[[dnf.repos]]
+id="vendor"
+url="https://example.org/vendor.repo"
+baseurl="https://example.org/packages"
+[[dnf.remotes]]
+name="apps"
+url="https://example.org/apps.flatpakrepo"
+repo_url="https://example.org/apps"
+[[dnf.flatpaks]]
+remote="apps"
+id="org.example.Editor"
+"#,
+    );
+    h.stub("dnf",r#"
+case "$1" in
+    -C) if [ -f "$HOME/group" ]; then echo 'tools Tools'; fi; exit 0 ;;
+    --dump-variables) printf 'basearch = x86_64\nreleasever = 45\n'; exit 0 ;;
+    --dump-repo-config=copr:*)
+        [ -f "$HOME/copr" ] || exit 0
+        echo 'baseurl = https://download.copr.fedorainfracloud.org/results/team/editor/fedora-45-x86_64/' ;;
+    --dump-repo-config=vendor)
+        [ -f "$HOME/vendor" ] || exit 0
+        echo 'baseurl = https://example.org/packages' ;;
+    --setopt=reposdir=*) echo 'baseurl = https://example.org/packages' ;;
+    *) exit 55 ;;
+esac
+printf 'pkg_gpgcheck = 1\nsslverify = 1\n'
+if [ -f "$HOME/disabled" ]; then echo 'enabled = 0'; else echo 'enabled = 1'; fi
+"#);
+    h.stub(
+        "sudo",
+        r#"
+echo "$1 $2 $3" >>"$HOME/events"
+case "$2" in
+ install) if [ "$3" = dnf5-plugins ]; then echo dnf5-plugins >> "$HOME/installed"
+          else echo beta >> "$HOME/installed"; : >"$HOME/group"; fi ;;
+ config-manager) : >"$HOME/vendor" ;;
+ copr) : >"$HOME/copr" ;;
+ makecache) test -f "$HOME/vendor"; test -f "$HOME/copr" ;;
+ *) exit 44 ;;
+esac"#,
+    );
+    h.stub(
+        "curl",
+        r#"case "$7" in
+  *.repo) printf '[vendor]\n' >"$9" ;;
+  *.flatpakrepo) printf '[Flatpak Repo]\nUrl=https://example.org/apps\nGPGKey=fake\n' >"$9" ;;
+  *) exit 42 ;;
+esac"#,
+    );
+    h.stub("flatpak",r#"case "$1" in
+ remotes) if [ -f "$HOME/remote" ]; then echo "apps https://example.org/apps"; fi ;;
+ list) if [ -f "$HOME/app" ]; then /bin/cat "$HOME/app"; fi ;;
+ remote-add) echo remote >>"$HOME/events"; : > "$HOME/remote" ;;
+ install) test -f "$HOME/remote"; echo flatpak >>"$HOME/events"; echo 'org.example.Editor apps' >"$HOME/app" ;;
+ *) exit 33 ;;
+esac"#);
+    h.simulated("fedora", "plan", 0);
+    assert_eq!(h.read("events"), "");
+    h.simulated("fedora", "apply", 0);
+    let log = h.read("events");
+    assert!(log.starts_with("dnf install dnf5-plugins\ndnf config-manager addrepo\ndnf copr enable\ndnf makecache --refresh\n"));
+    assert!(log.ends_with("remote\nflatpak\n"));
+    h.simulated("fedora", "apply", 0);
+    h.put("app", "org.example.Editor other");
+    assert!(h.simulated("fedora", "apply", 1).1.contains("origin"));
+    h.put("disabled", "");
+    assert!(h.simulated("fedora", "apply", 1).1.contains("review DNF"));
+    assert_eq!(h.read("events"), log);
+}
+
+#[test]
+fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
+    let h = Home::new();
+    let role = format!(
+        "schema_version=1\n[[dnf.rpms]]\nname='demo'\nurl='https://example.org/demo.rpm'\narch='{}'\n",
+        env::consts::ARCH
+    );
+    h.put(
+        "dot files/roles/base.toml",
+        &format!("{role}sha256='{}'", "0".repeat(64)),
+    );
+    h.stub("curl", r#"printf fake >"$9""#);
+    h.stub("rpm", r#"if [ "$1" = -qp ]; then printf wrong; fi"#);
+    assert!(
+        h.simulated("fedora", "apply", 1)
+            .1
+            .contains("digest mismatch")
+    );
+    h.put("dot files/roles/base.toml", &role);
+    assert!(h.simulated("fedora", "apply", 1).1.contains("identity"));
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn preserve_files_after_partial_transaction_and_resume() {
+    let h = Home::new();
+    h.stub(
+        "brew",
+        r#"case "$1 $2" in
+    'list --formula') /bin/cat "$HOME/installed" ;;
+    'list --cask') ;;
+    'install --formula') echo beta >> "$HOME/installed" ;;
+    'install --cask') exit 8 ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    h.simulated("mac", "apply", 1);
+    assert_eq!(h.read("installed"), "alpha\nbeta\n");
+    assert!(!h.root.join(".config/editor/init").exists());
+    h.stub(
+        "brew",
+        r#"case "$1 $2" in
+    'list --formula') /bin/cat "$HOME/installed" ;;
+    'list --cask') if [ -f "$HOME/cask" ]; then echo gamma; fi ;;
+    'install --cask') : > "$HOME/cask" ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    h.simulated("mac", "apply", 0);
+    assert_eq!(h.read(".config/editor/init"), "hello\n");
+}
+
+#[test]
+fn scope_and_default_adoption_policy() {
+    let h = Home::new();
+    h.put(
+        ".config/makeitso/config.toml",
+        "schema_version=1\nroles=['base']\n[repository]\npath='~/dot files'",
+    );
+    h.put(".config/editor/init", "hello\n");
+    assert!(
+        h.simulated("mac", "apply", 1)
+            .1
+            .contains("adoption disabled")
+    );
+    assert!(!h.root.join(".config/editor/init").is_symlink());
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn checkout_boundaries_and_role_selection() {
+    let h = Home::new();
+    h.put(
+        "dot files/roles/base.toml",
+        r#"
+schema_version=1
+[[files]]
+source="extras/skill"
+target="~/DOT FILES/untracked"
+mode="link"
+"#,
+    );
+    assert!(
+        h.simulated("mac", "apply", 1)
+            .1
+            .contains("overlaps checkout")
+    );
+    h.put(
+        "dot files/roles/other.toml",
+        "schema_version=1\n[brew]\nformulae=['other']",
+    );
+    h.git(&["add", "roles/other.toml"]);
+    if Platform::detect().ok() == Some(Platform::Macos) {
+        let (plan, _) = h.cli(&["plan", "--role", "other", "--role", "other"], 0);
+        assert_eq!(plan.matches("brew formula other").count(), 1);
+        h.cli(&["plan"], 1);
+    }
+}
+
+#[test]
+fn ignored_architecture_and_conflicting_source_definitions() {
+    let h = Home::new();
+    let other = if env::consts::ARCH == "x86_64" {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let role = format!(
+        "schema_version=1\n[dnf]\npackages=['alpha']\n[[dnf.rpms]]\nname='vendor'\narch='{other}'\nurl='https://example.org/a.rpm'"
+    );
+    h.put("dot files/roles/base.toml", &role);
+    h.simulated("fedora", "status", 0);
+    let declaration =
+        "schema_version=1\n[[dnf.repos]]\nid='editor'\nbaseurl='https://example.org/r'\n";
+    h.put(
+        "dot files/roles/base.toml",
+        &format!("{declaration}url='https://example.org/1.repo'"),
+    );
+    h.put(
+        "dot files/roles/other.toml",
+        &format!("{declaration}url='https://example.org/2.repo'"),
+    );
+    h.git(&["add", "roles/other.toml"]);
+    h.put(
+        ".config/makeitso/config.toml",
+        "schema_version=1\nroles=['base','other']\n[repository]\npath='~/dot files'",
+    );
+    let (_, err) = h.simulated("fedora", "apply", 1);
+    assert!(err.contains("roles/base.toml") && err.contains("roles/other.toml"));
+    assert_eq!(h.read("events"), "");
+}
