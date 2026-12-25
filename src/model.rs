@@ -37,17 +37,19 @@ pub struct Brew {
     pub brewfiles: BTreeMap<PathBuf, String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Fedora {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dnf {
     pub packages: Vec<String>,
-    pub packages_by_arch: BTreeMap<String, Vec<String>>,
     pub groups: Vec<String>,
     pub repos: Vec<Repo>,
     pub copr: Vec<String>,
     pub rpms: Vec<Rpm>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flatpaks {
     pub remotes: Vec<Remote>,
-    pub flatpaks: Vec<Flatpak>,
+    pub apps: Vec<Flatpak>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -58,8 +60,7 @@ pub struct Repo {
     pub baseurl: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rpm {
     pub name: String,
     pub url: String,
@@ -67,16 +68,14 @@ pub struct Rpm {
     pub sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
     pub url: String,
     pub repo_url: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flatpak {
     pub remote: String,
     pub id: String,

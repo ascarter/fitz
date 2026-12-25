@@ -1,6 +1,6 @@
 schema_version = 1
-roles = ["base"]
+profiles = ["base"]
 adopt_identical = false
 
 [repository]
-path = "~/.local/share/dotfiles"
+path = "${XDG_CONFIG_HOME}/dotfiles"

@@ -16,11 +16,13 @@ struct Home {
 
 const BASE: &str = r#"
 schema_version = 1
-[brew]
-formulae = ["alpha", "beta"]
-casks = ["gamma"]
-[dnf]
-packages = ["alpha", "beta"]
+[packages.brew]
+alpha = {}
+beta = {}
+gamma = { cask = true }
+[packages.dnf]
+alpha = {}
+beta = {}
 [[files]]
 mode = "link-files"
 source = "config/editor"
@@ -51,18 +53,18 @@ impl Home {
             repo,
             bin,
         };
-        h.put("dot files/roles/base.toml", BASE);
+        h.put("dot files/profiles/base.toml", BASE);
         h.put("dot files/config/editor/init", "hello\n");
         h.put("dot files/config/editor/nested/x", "config\n");
         h.put("dot files/fonts/Nested/My Font.otf", "font");
         h.put("dot files/extras/skill", "text");
         h.put("installed", "alpha\n");
         h.put("events", "");
-        h.put(".config/makeitso/config.toml","schema_version=1\nroles=['base']\nadopt_identical=true\n[repository]\npath='~/dot files'\n");
+        h.put(".config/makeitso/config.toml","schema_version=1\nprofiles=['base']\nadopt_identical=true\n[repository]\npath='~/dot files'\n");
         h.git(&["init", "-q"]);
         h.track();
         h.put("dot files/config/editor/local", "ignore");
-        h.put("dot files/roles/ignored.toml", "invalid syntax");
+        h.put("dot files/profiles/ignored.toml", "invalid syntax");
         h.stub(
             "brew",
             r#"
@@ -106,7 +108,7 @@ printf '%s\n' "$@" >> "$HOME/installed""#,
     fn track(&self) {
         self.git(&[
             "add",
-            "roles/base.toml",
+            "profiles/base.toml",
             "config/editor/init",
             "config/editor/nested/x",
             "fonts",
@@ -242,7 +244,7 @@ fn bad_inputs_and_collisions() {
         ("schema_version=2", "schema_version"),
         ("schema_version=1\nunknown=true", "unknown field"),
         (
-            "schema_version=1\n[brew]\nformulae=['--force']",
+            "schema_version=1\n[packages.brew]\n'--force'={}",
             "invalid Homebrew",
         ),
         (
@@ -254,10 +256,10 @@ fn bad_inputs_and_collisions() {
             "unsafe path",
         ),
     ] {
-        h.put("dot files/roles/base.toml", extra);
+        h.put("dot files/profiles/base.toml", extra);
         assert!(h.simulated("mac", "apply", 1).1.contains(diagnostic));
     }
-    h.put("dot files/roles/base.toml", BASE);
+    h.put("dot files/profiles/base.toml", BASE);
     h.put("dot files/fonts/Other/my font.otf", "other");
     h.track();
     assert!(h.simulated("mac", "apply", 1).1.contains("collision"));
@@ -294,8 +296,8 @@ fn native_cli() {
     if Platform::detect().is_err() {
         return;
     }
-    assert_eq!(h.cli(&["roles", "list"], 0).0, "base\n");
-    h.cli(&["plan", "--role", "base", "--role", "missing"], 1);
+    assert_eq!(h.cli(&["profile", "list"], 0).0, "base\n");
+    h.cli(&["plan", "--profile", "base", "--profile", "missing"], 1);
     h.cli(&["apply", "--only", "files"], 0);
     assert_eq!(h.read("events"), "");
     assert_eq!(h.cli(&["status", "--only", "files"], 0).0, "");
@@ -310,8 +312,8 @@ fn brewfile_trust_is_local_and_content_bound() {
     use sha2::{Digest, Sha256};
     let h = Home::new();
     h.put(
-        "dot files/roles/base.toml",
-        "schema_version=1\n[brew]\nbrewfiles=['Brewfile']",
+        "dot files/profiles/base.toml",
+        "schema_version=1\n[packages]\nbrewfiles=['Brewfile']",
     );
     h.put("dot files/Brewfile", "fixture");
     h.git(&["add", "Brewfile"]);
@@ -340,24 +342,24 @@ fn brewfile_trust_is_local_and_content_bound() {
 fn fedora_source_order_and_repeat_apply() {
     let h = Home::new();
     h.put(
-        "dot files/roles/base.toml",
+        "dot files/profiles/base.toml",
         r#"
 schema_version=1
-[dnf]
-packages=["alpha", "beta","beta"]
-groups=["tools"]
+[packages.dnf]
+alpha={}
+beta={}
+"@tools"={}
+[sources.dnf]
 copr=["team/editor"]
-[[dnf.repos]]
+[[sources.dnf.repos]]
 id="vendor"
 url="https://example.org/vendor.repo"
 baseurl="https://example.org/packages"
-[[dnf.remotes]]
-name="apps"
+[packages.flatpak.remotes.apps]
 url="https://example.org/apps.flatpakrepo"
 repo_url="https://example.org/apps"
-[[dnf.flatpaks]]
-remote="apps"
-id="org.example.Editor"
+[packages.flatpak.apps]
+"org.example.Editor" = {remote="apps"}
 "#,
     );
     h.stub("dnf",r#"
@@ -382,7 +384,7 @@ if [ -f "$HOME/disabled" ]; then echo 'enabled = 0'; else echo 'enabled = 1'; fi
 echo "$1 $2 $3" >>"$HOME/events"
 case "$2" in
  install) if [ "$3" = dnf5-plugins ]; then echo dnf5-plugins >> "$HOME/installed"
-          else echo beta >> "$HOME/installed"; : >"$HOME/group"; fi ;;
+          else test "$6" = "@tools"; echo beta >> "$HOME/installed"; : >"$HOME/group"; fi ;;
  config-manager) : >"$HOME/vendor" ;;
  copr) : >"$HOME/copr" ;;
  makecache) test -f "$HOME/vendor"; test -f "$HOME/copr" ;;
@@ -421,13 +423,13 @@ esac"#);
 #[test]
 fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
     let h = Home::new();
-    let role = format!(
-        "schema_version=1\n[[dnf.rpms]]\nname='demo'\nurl='https://example.org/demo.rpm'\narch='{}'\n",
+    let profile = format!(
+        "schema_version=1\n[packages.dnf.demo]\nurl='https://example.org/demo.rpm'\narch='{}'\n",
         env::consts::ARCH
     );
     h.put(
-        "dot files/roles/base.toml",
-        &format!("{role}sha256='{}'", "0".repeat(64)),
+        "dot files/profiles/base.toml",
+        &format!("{profile}sha256='{}'", "0".repeat(64)),
     );
     h.stub("curl", r#"printf fake >"$9""#);
     h.stub("rpm", r#"if [ "$1" = -qp ]; then printf wrong; fi"#);
@@ -436,7 +438,7 @@ fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
             .1
             .contains("digest mismatch")
     );
-    h.put("dot files/roles/base.toml", &role);
+    h.put("dot files/profiles/base.toml", &profile);
     assert!(h.simulated("fedora", "apply", 1).1.contains("identity"));
     assert_eq!(h.read("events"), "");
 }
@@ -475,7 +477,7 @@ fn scope_and_default_adoption_policy() {
     let h = Home::new();
     h.put(
         ".config/makeitso/config.toml",
-        "schema_version=1\nroles=['base']\n[repository]\npath='~/dot files'",
+        "schema_version=1\nprofiles=['base']\n[repository]\npath='~/dot files'",
     );
     h.put(".config/editor/init", "hello\n");
     assert!(
@@ -488,10 +490,10 @@ fn scope_and_default_adoption_policy() {
 }
 
 #[test]
-fn checkout_boundaries_and_role_selection() {
+fn checkout_boundaries_and_profile_selection() {
     let h = Home::new();
     h.put(
-        "dot files/roles/base.toml",
+        "dot files/profiles/base.toml",
         r#"
 schema_version=1
 [[files]]
@@ -506,12 +508,12 @@ mode="link"
             .contains("overlaps checkout")
     );
     h.put(
-        "dot files/roles/other.toml",
-        "schema_version=1\n[brew]\nformulae=['other']",
+        "dot files/profiles/other.toml",
+        "schema_version=1\n[packages.brew]\nother={}",
     );
-    h.git(&["add", "roles/other.toml"]);
+    h.git(&["add", "profiles/other.toml"]);
     if Platform::detect().ok() == Some(Platform::Macos) {
-        let (plan, _) = h.cli(&["plan", "--role", "other", "--role", "other"], 0);
+        let (plan, _) = h.cli(&["plan", "--profile", "other", "--profile", "other"], 0);
         assert_eq!(plan.matches("brew formula other").count(), 1);
         h.cli(&["plan"], 1);
     }
@@ -525,28 +527,28 @@ fn ignored_architecture_and_conflicting_source_definitions() {
     } else {
         "x86_64"
     };
-    let role = format!(
-        "schema_version=1\n[dnf]\npackages=['alpha']\n[[dnf.rpms]]\nname='vendor'\narch='{other}'\nurl='https://example.org/a.rpm'"
+    let profile = format!(
+        "schema_version=1\n[packages.dnf]\nalpha={{}}\n[packages.dnf.vendor]\narch='{other}'\nurl='https://example.org/a.rpm'"
     );
-    h.put("dot files/roles/base.toml", &role);
+    h.put("dot files/profiles/base.toml", &profile);
     h.simulated("fedora", "status", 0);
     let declaration =
-        "schema_version=1\n[[dnf.repos]]\nid='editor'\nbaseurl='https://example.org/r'\n";
+        "schema_version=1\n[[sources.dnf.repos]]\nid='editor'\nbaseurl='https://example.org/r'\n";
     h.put(
-        "dot files/roles/base.toml",
+        "dot files/profiles/base.toml",
         &format!("{declaration}url='https://example.org/1.repo'"),
     );
     h.put(
-        "dot files/roles/other.toml",
+        "dot files/profiles/other.toml",
         &format!("{declaration}url='https://example.org/2.repo'"),
     );
-    h.git(&["add", "roles/other.toml"]);
+    h.git(&["add", "profiles/other.toml"]);
     h.put(
         ".config/makeitso/config.toml",
-        "schema_version=1\nroles=['base','other']\n[repository]\npath='~/dot files'",
+        "schema_version=1\nprofiles=['base','other']\n[repository]\npath='~/dot files'",
     );
     let (_, err) = h.simulated("fedora", "apply", 1);
-    assert!(err.contains("roles/base.toml") && err.contains("roles/other.toml"));
+    assert!(err.contains("profiles/base.toml") && err.contains("profiles/other.toml"));
     assert_eq!(h.read("events"), "");
 }
 
@@ -560,14 +562,14 @@ fn native_arch_package_selection_and_repository_expansion() {
         "aarch64"
     };
     h.put(
-        "dot files/roles/base.toml",
+        "dot files/profiles/base.toml",
         &format!(
             r#"
 schema_version=1
-[dnf.packages_by_arch]
-{arch}=["native"]
-{other}=["foreign"]
-[[dnf.repos]]
+[packages.dnf]
+native={{arch="{arch}"}}
+foreign={{arch="{other}"}}
+[[sources.dnf.repos]]
 id="repo"
 url="https://example.org/source.repo"
 baseurl="https://example.org/packages/$basearch"
@@ -577,4 +579,127 @@ baseurl="https://example.org/packages/$basearch"
     h.stub("dnf",&format!("printf 'enabled = 1\\nsslverify = 1\\npkg_gpgcheck = 1\\nbaseurl = https://example.org/packages/{arch}\\n'"));
     let (plan, _) = h.simulated("fedora", "plan", 0);
     assert!(plan.contains("dnf native") && !plan.contains("foreign"));
+}
+
+#[test]
+fn init_creates_config_once_without_touching_checkout() {
+    let h = Home::new();
+    let config = ".config/makeitso/config.toml";
+    let old = h.read(config);
+    h.cli(&["init"], 1);
+    assert_eq!(h.read(config), old);
+    fs::remove_file(h.root.join(config)).unwrap();
+    h.cli(&["init", "--profile", "../bad"], 1);
+    h.cli(&["init", "--repository", "relative/path"], 1);
+    h.cli(&["init"], 0);
+    let settings: toml::Value = toml::from_str(&h.read(config)).unwrap();
+    assert_eq!(settings["profiles"][0].as_str(), Some("base"));
+    assert_eq!(
+        settings["repository"]["path"].as_str(),
+        Some("${XDG_CONFIG_HOME}/dotfiles")
+    );
+    assert_eq!(settings["adopt_identical"].as_bool(), Some(false));
+    assert!(!h.root.join(".config/dotfiles").exists());
+    h.cli(
+        &[
+            "init",
+            "--config",
+            "new.toml",
+            "--repository",
+            "~/dot files",
+            "--profile",
+            "base",
+            "--profile",
+            "desktop",
+        ],
+        0,
+    );
+    let custom: toml::Value = toml::from_str(&h.read("new.toml")).unwrap();
+    assert_eq!(custom["profiles"][1].as_str(), Some("desktop"));
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn init_honors_xdg_and_rejects_existing_symlink() {
+    let h = Home::new();
+    let run = || {
+        h.cmd(Command::new(env!("CARGO_BIN_EXE_makeitso")))
+            .env("XDG_CONFIG_HOME", h.root.join("custom"))
+            .arg("init")
+            .output()
+            .unwrap()
+    };
+    checked(run(), 0);
+    let config = h.root.join("custom/makeitso/config.toml");
+    assert!(config.is_file());
+    fs::remove_file(&config).unwrap();
+    symlink(h.root.join("absent"), &config).unwrap();
+    checked(run(), 1);
+    assert!(!h.root.join("absent").exists());
+}
+
+#[test]
+fn flatpak_only_never_runs_dnf_or_rpm() {
+    let h = Home::new();
+    h.put(
+        "dot files/profiles/base.toml",
+        r#"schema_version=1
+[packages.flatpak.remotes.apps]
+url="https://example.org/apps.flatpakrepo"
+repo_url="https://example.org/apps"
+[packages.flatpak.apps]
+"org.example.Editor" = {remote="apps"}"#,
+    );
+    for tool in ["rpm", "dnf", "sudo"] {
+        fs::remove_file(h.bin.join(tool)).unwrap();
+    }
+    h.stub(
+        "flatpak",
+        r#"case "$1" in
+ remotes) echo "apps https://example.org/apps" ;;
+ list) echo 'org.example.Editor apps' ;;
+ *) exit 33 ;;
+esac"#,
+    );
+    h.simulated("fedora", "apply", 0);
+}
+
+#[test]
+fn dnf_variants_and_invalid_options() {
+    let h = Home::new();
+    let profile = "dot files/profiles/base.toml";
+    for bad in [
+        "[]",
+        "[{arch='aarch64'}, {arch='aarch64'}]",
+        "[{}, {arch='x86_64'}]",
+        "{version='latest'}",
+        "{arch='arm64'}",
+        "{sha256='bad'}",
+        "{url='http://example.org'}",
+    ] {
+        h.put(
+            profile,
+            &format!("schema_version=1\n[packages.dnf]\ndemo={bad}"),
+        );
+        h.simulated("fedora", "apply", 1);
+    }
+    h.put(
+        profile,
+        r#"schema_version=1
+[packages.dnf]
+demo = [
+ {arch="x86_64",url="https://example.org/x86_64.rpm"},
+ {arch="aarch64",url="https://example.org/aarch64.rpm"},
+]"#,
+    );
+    h.stub(
+        "curl",
+        &format!(
+            r#"test "$7" = "https://example.org/{}.rpm"; printf fake >"$9""#,
+            env::consts::ARCH
+        ),
+    );
+    h.stub("rpm", r#"if [ "$1" = -qp ]; then printf wrong; fi"#);
+    assert!(h.simulated("fedora", "apply", 1).1.contains("identity"));
+    assert_eq!(h.read("events"), "");
 }

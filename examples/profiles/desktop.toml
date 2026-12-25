@@ -1,0 +1,18 @@
+schema_version = 1
+
+[packages.brew]
+ghostty = { cask = true }
+
+[packages.dnf]
+flatpak = {}
+ghostty = {}
+
+[sources.dnf]
+copr = ["scottames/ghostty"]
+
+[packages.flatpak.remotes.flathub]
+url = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+repo_url = "https://dl.flathub.org/repo/"
+
+[packages.flatpak.apps]
+"org.signal.Signal" = { remote = "flathub" }

@@ -1,10 +1,12 @@
 schema_version = 1
 
-[brew]
-formulae = ["ripgrep", "neovim"]
+[packages.brew]
+ripgrep = {}
+neovim = {}
 
-[dnf]
-packages = ["ripgrep", "neovim"]
+[packages.dnf]
+ripgrep = {}
+neovim = {}
 
 [[files]]
 mode = "link-files"

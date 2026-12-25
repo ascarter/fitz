@@ -1,6 +1,10 @@
-use crate::{Scope, model::*};
+use crate::{
+    Scope,
+    model::*,
+    packages::{Packages, Sources},
+};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -11,18 +15,18 @@ use std::{
     process::Command,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Host {
     schema_version: u32,
-    roles: Vec<String>,
+    profiles: Vec<String>,
     repository: Repository,
     #[serde(default)]
     adopt_identical: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     trusted_brewfiles: BTreeMap<String, String>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Repository {
     path: String,
@@ -30,21 +34,14 @@ struct Repository {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Role {
+struct Profile {
     schema_version: u32,
     #[serde(default)]
-    brew: BrewRole,
+    packages: Packages,
     #[serde(default)]
-    dnf: Fedora,
+    sources: Sources,
     #[serde(default)]
     files: Vec<FileSpec>,
-}
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct BrewRole {
-    formulae: Vec<String>,
-    casks: Vec<String>,
-    brewfiles: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +63,8 @@ pub struct Deployment {
     pub files: Vec<Mapping>,
     pub adopt: bool,
     pub brew: Brew,
-    pub fedora: Fedora,
+    pub dnf: Dnf,
+    pub flatpak: Flatpaks,
 }
 
 fn valid_relative(path: &Path) -> bool {
@@ -141,28 +139,67 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     );
     Ok(out.stdout)
 }
-fn matches_arch(name: &str) -> Result<bool> {
+pub(crate) fn matches_arch(name: &str) -> Result<bool> {
     ensure!(
         matches!(name, "aarch64" | "x86_64"),
         "invalid architecture {name:?}"
     );
     Ok(name == env::consts::ARCH)
 }
+fn paths(path: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
+    let home = PathBuf::from(env::var_os("HOME").context("HOME is missing")?);
+    ensure!(
+        home.is_absolute()
+            && home != Path::new("/")
+            && !home.components().any(|c| c == Component::ParentDir),
+        "invalid HOME"
+    );
+    let path = match path {
+        Some(p) => p.to_owned(),
+        None => xdg(&home, "XDG_CONFIG_HOME", ".config")?
+            .join(env!("CARGO_PKG_NAME"))
+            .join("config.toml"),
+    };
+    Ok((home, path))
+}
+
+pub fn init(path: Option<&Path>, repository: String, profiles: Vec<String>) -> Result<()> {
+    use std::io::Write;
+    let (home, path) = paths(path)?;
+    let root = expand(&home, &repository, true)?;
+    ensure!(
+        root != Path::new("/") && !root.as_os_str().as_bytes().contains(&0),
+        "invalid checkout path"
+    );
+    ensure!(!profiles.is_empty(), "select at least one profile");
+    for name in &profiles {
+        ensure!(identifier(name), "invalid profile {name:?}");
+    }
+    let settings = toml::to_string_pretty(&Host {
+        schema_version: 1,
+        profiles,
+        repository: Repository { path: repository },
+        adopt_identical: false,
+        trusted_brewfiles: BTreeMap::new(),
+    })?;
+    let dir = path.parent().context("expected a config file path")?;
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(settings.as_bytes())?;
+    tmp.persist_noclobber(&path)
+        .with_context(|| format!("cannot create {} without overwriting", path.display()))?;
+    println!("Created {}", path.display());
+    Ok(())
+}
+
 impl Catalog {
     pub fn load(path: Option<&Path>) -> Result<Self> {
-        let home = PathBuf::from(env::var_os("HOME").context("HOME is missing")?);
-        ensure!(
-            home.is_absolute()
-                && home != Path::new("/")
-                && !home.components().any(|c| c == Component::ParentDir),
-            "invalid HOME"
-        );
-        let path = match path {
-            Some(p) => p.to_owned(),
-            None => xdg(&home, "XDG_CONFIG_HOME", ".config")?
-                .join(env!("CARGO_PKG_NAME"))
-                .join("config.toml"),
-        };
+        let (home, path) = paths(path)?;
         let host: Host = read(&path)?;
         ensure!(
             host.schema_version == 1,
@@ -201,7 +238,8 @@ impl Catalog {
         self.paths
             .iter()
             .filter(|p| {
-                p.parent() == Some(Path::new("roles")) && p.extension() == Some(OsStr::new("toml"))
+                p.parent() == Some(Path::new("profiles"))
+                    && p.extension() == Some(OsStr::new("toml"))
             })
             .filter_map(|p| p.file_stem()?.to_str())
             .filter(|s| crate::model::identifier(s))
@@ -229,14 +267,17 @@ impl Catalog {
         only: Option<Scope>,
     ) -> Result<Deployment> {
         let selected = if names.is_empty() {
-            &self.host.roles
+            &self.host.profiles
         } else {
             names
         };
-        ensure!(!selected.is_empty(), "select at least one role");
+        ensure!(!selected.is_empty(), "select at least one profile");
         let available = self.names();
         for n in selected {
-            ensure!(available.contains(n), "unknown role {n:?} (see roles list)");
+            ensure!(
+                available.contains(n),
+                "unknown profile {n:?} (see profile list)"
+            );
         }
         let mut d = Deployment {
             adopt: self.host.adopt_identical,
@@ -248,23 +289,30 @@ impl Catalog {
             if !seen.insert(name) {
                 continue;
             }
-            let relative = PathBuf::from(format!("roles/{name}.toml"));
-            let role: Role = read(&self.regular(&relative)?)?;
+            let relative = PathBuf::from(format!("profiles/{name}.toml"));
+            let profile: Profile = read(&self.regular(&relative)?)?;
             let origin = relative.display().to_string();
             ensure!(
-                role.schema_version == 1,
-                "{origin}: unsupported role schema_version"
+                profile.schema_version == 1,
+                "{origin}: unsupported profile schema_version"
             );
             let mut applicable = false;
             if only != Some(Scope::Files) {
                 match platform {
                     Platform::Macos => {
-                        applicable = !role.brew.formulae.is_empty()
-                            || !role.brew.casks.is_empty()
-                            || !role.brew.brewfiles.is_empty();
-                        extend_unique(&mut d.brew.formulae, role.brew.formulae);
-                        extend_unique(&mut d.brew.casks, role.brew.casks);
-                        for file in role.brew.brewfiles {
+                        let packages = profile.packages;
+                        applicable = !packages.brew.is_empty() || !packages.brewfiles.is_empty();
+                        for (name, spec) in packages.brew {
+                            let list = if spec.cask {
+                                &mut d.brew.casks
+                            } else {
+                                &mut d.brew.formulae
+                            };
+                            if !list.contains(&name) {
+                                list.push(name);
+                            }
+                        }
+                        for file in packages.brewfiles {
                             let path = self
                                 .regular(Path::new(&file))
                                 .with_context(|| origin.clone())?;
@@ -279,26 +327,17 @@ impl Catalog {
                         }
                     }
                     Platform::Fedora => {
-                        let mut f = role.dnf;
-                        for (arch, packages) in std::mem::take(&mut f.packages_by_arch) {
-                            if matches_arch(&arch)? {
-                                extend_unique(&mut f.packages, packages);
-                            }
-                        }
-                        for repo in &mut f.repos {
-                            repo.baseurl = repo.baseurl.replace("$basearch", env::consts::ARCH);
-                        }
-                        for rpm in &f.rpms {
-                            matches_arch(&rpm.arch)?;
-                        }
-                        f.rpms.retain(|rpm| rpm.arch == env::consts::ARCH);
-                        applicable = f != Fedora::default();
-                        merge_fedora(&mut d.fedora, f, &origin, &mut sources)?;
+                        let (dnf, flatpak) = profile
+                            .packages
+                            .into_linux(profile.sources)
+                            .with_context(|| origin.clone())?;
+                        applicable = dnf != Dnf::default() || flatpak != Flatpaks::default();
+                        merge_packages(&mut d, dnf, flatpak, &origin, &mut sources)?;
                     }
                 }
             }
             if only != Some(Scope::Packages) {
-                for (idx, file) in role.files.into_iter().enumerate() {
+                for (idx, file) in profile.files.into_iter().enumerate() {
                     if let Some(arch) = &file.arch
                         && !matches_arch(arch)?
                     {
@@ -432,34 +471,35 @@ fn extend_unique<T: Eq>(dst: &mut Vec<T>, src: Vec<T>) {
         }
     }
 }
-fn merge_fedora(
-    dst: &mut Fedora,
-    src: Fedora,
+fn merge_packages(
+    dst: &mut Deployment,
+    dnf: Dnf,
+    flatpak: Flatpaks,
     origin: &str,
     owners: &mut BTreeMap<String, String>,
 ) -> Result<()> {
-    extend_unique(&mut dst.packages, src.packages);
-    extend_unique(&mut dst.groups, src.groups);
-    extend_unique(&mut dst.copr, src.copr);
+    extend_unique(&mut dst.dnf.packages, dnf.packages);
+    extend_unique(&mut dst.dnf.groups, dnf.groups);
+    extend_unique(&mut dst.dnf.copr, dnf.copr);
     macro_rules! merge {
-        ($field:ident,$key:ident) => {
-            for item in src.$field {
+        ($provider:ident,$field:ident,$key:ident) => {
+            for item in $provider.$field {
                 let key = format!("{} {}", stringify!($field), item.$key);
                 if let Some(other) = owners.get(&key) {
                     ensure!(
-                        dst.$field.contains(&item),
+                        dst.$provider.$field.contains(&item),
                         "conflicting {key} in {other} and {origin}"
                     );
                 } else {
                     owners.insert(key, origin.to_owned());
-                    dst.$field.push(item);
+                    dst.$provider.$field.push(item);
                 }
             }
         };
     }
-    merge!(repos, id);
-    merge!(rpms, name);
-    merge!(remotes, name);
-    merge!(flatpaks, id);
+    merge!(dnf, repos, id);
+    merge!(dnf, rpms, name);
+    merge!(flatpak, remotes, name);
+    merge!(flatpak, apps, id);
     Ok(())
 }

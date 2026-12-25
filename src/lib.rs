@@ -1,11 +1,15 @@
 mod brew;
 mod catalog;
-mod fedora;
+mod dnf;
 mod files;
+mod flatpak;
 mod model;
+mod packages;
 mod process;
+mod source;
 
 use anyhow::{Context, Result, bail, ensure};
+pub use catalog::init;
 use catalog::{Catalog, Deployment};
 pub use model::Platform;
 use std::path::Path;
@@ -44,7 +48,9 @@ impl Platform {
 fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>) {
     let (mut report, states) = files::inspect(&deploy.files, deploy.adopt, diff);
     report.merge(brew::inspect(&deploy.brew));
-    report.merge(fedora::inspect(&deploy.fedora));
+    let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
+    report.merge(packages);
+    report.merge(flatpak::inspect(&deploy.flatpak, installing_flatpak));
     (report, states)
 }
 
@@ -76,8 +82,8 @@ pub fn run(
 ) -> Result<bool> {
     let catalog = Catalog::load(config)?;
     if action == Action::List {
-        for role in catalog.names() {
-            println!("{role}");
+        for profile in catalog.names() {
+            println!("{profile}");
         }
         return Ok(true);
     }
@@ -103,7 +109,8 @@ pub fn run(
     // No manager or file writer starts until the entire selection has passed.
     let execute = || -> Result<()> {
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
-        fedora::apply(&deploy.fedora).context("applying Fedora packages")?;
+        dnf::apply(&deploy.dnf).context("applying DNF packages")?;
+        flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
         files::apply(&deploy.files, deploy.adopt, &states).context("deploying files")
     };
     execute().context(

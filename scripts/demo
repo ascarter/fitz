@@ -9,16 +9,22 @@ trap 'rm -rf "$tmp"' EXIT
 HOME=$(cd "$tmp" && pwd -P)
 export HOME
 export GIT_CONFIG_NOSYSTEM=1
-unset XDG_CONFIG_HOME XDG_DATA_HOME GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-repo=$HOME/.local/share/dotfiles
-mkdir -p "$repo" "$HOME/.config/makeitso"
-cp -R examples/roles examples/config "$repo/"
-cp examples/config.toml "$HOME/.config/makeitso/"
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_BIN_HOME GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+repo=$HOME/.config/dotfiles
+mkdir -p "$repo"
+cp -R examples/profiles examples/config "$repo/"
+echo 'Create a host config in a temporary home (removed on exit)'
+"$exe" init
 git -C "$repo" init --quiet
-git -C "$repo" add roles config
-"$exe" roles list
+git -C "$repo" add profiles config
+echo 'List available profiles'
+"$exe" profile list
+echo 'Preview base files'
 "$exe" plan --only files
+echo 'Deploy them in the temporary home'
 "$exe" apply --only files
+echo 'Verify the results'
 "$exe" status --only files --verbose
-[ -z "$("$exe" apply --only files)" ]
+"$exe" apply --only files >"$HOME/repeat"
+[ ! -s "$HOME/repeat" ]
 echo 'Second apply made no changes.'

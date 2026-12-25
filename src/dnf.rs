@@ -1,21 +1,14 @@
 //! DNF5 handles dependency solving, repository files and trust prompts.
 //! Inspection never fetches metadata or invokes sudo.
+use crate::source::{fetch, https, needed, same_url, value};
 use crate::{
-    model::{Fedora, Remote, Repo, Report, identifier},
+    model::{Dnf, Repo, Report, identifier},
     process::{available, digest, query, run},
 };
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path, process::Command};
 
-fn https(url: &str) -> bool {
-    url.strip_prefix("https://").is_some_and(|rest| {
-        !rest.is_empty()
-            && !rest.starts_with('/')
-            && !rest.contains('@')
-            && !rest.contains(char::is_whitespace)
-    })
-}
-fn validate(f: &Fedora) -> Result<()> {
+fn validate(f: &Dnf) -> Result<()> {
     for name in f.packages.iter().chain(&f.groups) {
         ensure!(identifier(name), "invalid DNF name {name:?}");
     }
@@ -37,51 +30,26 @@ fn validate(f: &Fedora) -> Result<()> {
         );
     }
     for rpm in &f.rpms {
-        ensure!(identifier(&rpm.name) && https(&rpm.url) && rpm.arch==std::env::consts::ARCH && rpm.sha256.as_ref().is_none_or(|sha|sha.len()==64 && sha.bytes().all(|b|b.is_ascii_hexdigit())), "invalid RPM {}",rpm.name);
+        let valid_hash = rpm
+            .sha256
+            .as_ref()
+            .is_none_or(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+        ensure!(
+            identifier(&rpm.name)
+                && https(&rpm.url)
+                && rpm.arch == std::env::consts::ARCH
+                && valid_hash,
+            "invalid RPM {}",
+            rpm.name
+        );
         ensure!(
             !f.packages.contains(&rpm.name),
             "duplicate DNF and RPM request for {}",
             rpm.name
         );
     }
-    for remote in &f.remotes {
-        ensure!(
-            identifier(&remote.name) && https(&remote.url) && https(&remote.repo_url),
-            "invalid Flatpak source {}",
-            remote.name
-        );
-    }
-    for app in &f.flatpaks {
-        ensure!(
-            identifier(&app.remote)
-                && app.id.split('.').count() >= 3
-                && app.id.split('.').all(identifier),
-            "invalid Flatpak {}",
-            app.id
-        );
-        ensure!(
-            f.remotes.iter().any(|remote| remote.name == app.remote),
-            "{} requires declared remote {}",
-            app.id,
-            app.remote
-        );
-    }
     Ok(())
 }
-fn value<'a>(output: &'a str, key: &str) -> Result<&'a str> {
-    let mut values = output
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .filter(|(k, _)| k.trim() == key)
-        .map(|(_, v)| v.trim());
-    let first = values.next().with_context(|| format!("missing {key}"))?;
-    ensure!(values.next().is_none(), "ambiguous {key}");
-    Ok(first)
-}
-fn same_url(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
-}
-
 fn repo_present(id: &str, base: &str, stage: Option<&Path>) -> Result<bool> {
     let mut cmd = Command::new("dnf");
     if let Some(dir) = stage {
@@ -113,82 +81,8 @@ fn copr_present(project: &str) -> Result<bool> {
     );
     repo_present(&copr_id(project), &base, None)
 }
-fn needed(report: &mut Report, installed: bool, kind: &str, name: &str) -> bool {
-    let item = format!("{kind} {name}");
-    if installed {
-        report.satisfied.push(item)
-    } else {
-        report.changes.push(format!("install  {item}"))
-    }
-    !installed
-}
-fn flatpaks(f: &Fedora, todo: &mut Fedora, r: &mut Report) -> Result<()> {
-    if f.remotes.is_empty() && f.flatpaks.is_empty() {
-        return Ok(());
-    }
-    let (sources, apps) = if available("flatpak") {
-        (
-            query(Command::new("flatpak").args([
-                "remotes",
-                "--user",
-                "--show-disabled",
-                "--columns=name,url,options",
-            ]))?,
-            query(Command::new("flatpak").args([
-                "list",
-                "--user",
-                "--app",
-                "--columns=application,origin",
-            ]))?,
-        )
-    } else {
-        ensure!(
-            todo.packages.iter().any(|p| p == "flatpak"),
-            "flatpak unavailable: add it to DNF packages or repair PATH"
-        );
-        (String::new(), String::new())
-    };
-    for remote in &f.remotes {
-        let line = sources
-            .lines()
-            .find(|l| l.split_whitespace().next() == Some(&remote.name));
-        if let Some(src) = line {
-            ensure!(
-                src.split_whitespace()
-                    .nth(1)
-                    .is_some_and(|u| same_url(u, &remote.repo_url))
-                    && !src.contains("disabled")
-                    && !src.contains("no-gpg-verify"),
-                "review Flatpak remote {}",
-                remote.name
-            );
-        }
-        if needed(r, line.is_some(), "flatpak-remote", &remote.name) {
-            todo.remotes.push(remote.clone())
-        }
-    }
-    for app in &f.flatpaks {
-        let mut present = false;
-        for line in apps
-            .lines()
-            .filter(|l| l.split_whitespace().next() == Some(&app.id))
-        {
-            ensure!(
-                line.split_whitespace().nth(1) == Some(&app.remote),
-                "unexpected Flatpak origin for {}",
-                app.id
-            );
-            present = true;
-        }
-        if needed(r, present, "flatpak", &app.id) {
-            todo.flatpaks.push(app.clone())
-        }
-    }
-    Ok(())
-}
-
-fn pending(f: &Fedora, report: &mut Report) -> Result<Fedora> {
-    let mut todo = Fedora::default();
+fn pending(f: &Dnf, report: &mut Report) -> Result<Dnf> {
+    let mut todo = Dnf::default();
     if *f == todo {
         return Ok(todo);
     }
@@ -260,29 +154,18 @@ fn pending(f: &Fedora, report: &mut Report) -> Result<Fedora> {
         report.changes.push("install  dnf dnf5-plugins".into());
         todo.packages.push("dnf5-plugins".into());
     }
-    flatpaks(f, &mut todo, report)?;
     Ok(todo)
 }
-pub fn inspect(f: &Fedora) -> Report {
+pub fn inspect(f: &Dnf) -> (Report, bool) {
     let mut r = Report::default();
-    if let Err(e) = pending(f, &mut r) {
-        r.blockers.push(format!("Fedora: {e:#}"))
-    }
-    r
-}
-fn fetch(url: &str, path: &Path) -> Result<()> {
-    run(Command::new("curl")
-        .args([
-            "-q",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "-fsSL",
-            url,
-            "-o",
-        ])
-        .arg(path))
+    let installs_flatpak = match pending(f, &mut r) {
+        Ok(todo) => todo.packages.iter().any(|p| p == "flatpak"),
+        Err(e) => {
+            r.blockers.push(format!("DNF: {e:#}"));
+            false
+        }
+    };
+    (r, installs_flatpak)
 }
 fn dnf() -> Command {
     let mut cmd = Command::new("sudo");
@@ -315,24 +198,9 @@ fn add_repo(repo: &Repo) -> Result<()> {
     );
     Ok(())
 }
-fn add_remote(remote: &Remote) -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let path = tmp.path().join("source.flatpakrepo");
-    fetch(&remote.url, &path)?;
-    let text = fs::read_to_string(&path)?;
-    ensure!(
-        same_url(value(&text, "Url")?, &remote.repo_url) && !value(&text, "GPGKey")?.is_empty(),
-        "unexpected Flatpak descriptor for {}",
-        remote.name
-    );
-    run(Command::new("flatpak")
-        .args(["remote-add", "--user", &remote.name])
-        .arg(path))
-}
-
-pub fn apply(f: &Fedora) -> Result<()> {
+pub fn apply(f: &Dnf) -> Result<()> {
     let mut todo = pending(f, &mut Report::default())?;
-    if todo == Fedora::default() {
+    if todo == Dnf::default() {
         return Ok(());
     }
     if (!todo.repos.is_empty() || !todo.copr.is_empty())
@@ -391,28 +259,6 @@ pub fn apply(f: &Fedora) -> Result<()> {
             .args(&strict)
             .args(&todo.packages)
             .args(todo.groups.iter().map(|g| format!("@{g}"))))?;
-    }
-    if !todo.remotes.is_empty() || !todo.flatpaks.is_empty() {
-        let mut fresh = Fedora::default();
-        flatpaks(f, &mut fresh, &mut Report::default())?;
-        for remote in &fresh.remotes {
-            add_remote(remote)?;
-        }
-        let mut checked = Fedora::default();
-        flatpaks(f, &mut checked, &mut Report::default())?;
-        ensure!(
-            checked.remotes.is_empty(),
-            "could not verify Flatpak remotes"
-        );
-        for app in &checked.flatpaks {
-            run(Command::new("flatpak").args([
-                "install",
-                "--user",
-                "--app",
-                &app.remote,
-                &app.id,
-            ]))?;
-        }
     }
     Ok(())
 }
