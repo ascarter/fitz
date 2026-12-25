@@ -865,3 +865,118 @@ fn root_targets_reject_single_files_and_manifest_overlap() {
     );
     assert!(h.simulated("mac", "apply", 1).1.contains("overlaps input"));
 }
+
+#[test]
+fn font_destinations_follow_os_and_preserve_flat_copies() {
+    for (host, selected, skipped) in [
+        ("mac", "Library/Fonts", ".local/share/fonts"),
+        ("fedora", ".local/share/fonts", "Library/Fonts"),
+    ] {
+        let h = Home::new();
+        h.put(
+            "dot files/makeitso.toml",
+            r#"
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "~/Library/Fonts"
+os = "macos"
+
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "${XDG_DATA_HOME}/fonts"
+os = "linux"
+"#,
+        );
+        h.simulated(host, "apply", 0);
+        let font = h.root.join(selected).join("My Font.otf");
+        assert_eq!(fs::read_to_string(&font).unwrap(), "font");
+        assert!(!font.is_symlink());
+        assert!(!h.root.join(skipped).exists());
+        h.simulated(host, "status", 0);
+        assert!(!h.simulated(host, "apply", 0).0.contains("copy "));
+    }
+}
+
+#[test]
+fn file_filters_are_independent_and_all_must_match() {
+    let native = env::consts::ARCH;
+    let other = if native == "aarch64" {
+        "x86_64"
+    } else {
+        "aarch64"
+    };
+    for host in ["mac", "fedora"] {
+        let h = Home::new();
+        h.put(
+            "dot files/makeitso.toml",
+            &format!(
+                r#"
+[[files]]
+mode = "link"
+source = "extras/skill"
+target = "~/native"
+arch = "{native}"
+
+[[files]]
+mode = "copy"
+source = "extras/skill"
+target = "~/distro"
+distro = "fedora"
+
+[[files]]
+mode = "link-directory"
+source = "extras"
+target = "~/combined"
+os = "linux"
+distro = "fedora"
+arch = "{native}"
+
+[[files]]
+mode = "link-files"
+source = "absent-other-arch"
+target = "~/native"
+os = "linux"
+distro = "fedora"
+arch = "{other}"
+
+[[files]]
+mode = "copy-files"
+source = "absent-other-distro"
+target = "~/distro"
+os = "linux"
+distro = "debian"
+arch = "{native}"
+"#
+            ),
+        );
+        h.simulated(host, "apply", 0);
+        assert!(h.root.join("native").is_symlink());
+        assert_eq!(h.root.join("distro").exists(), host == "fedora");
+        assert_eq!(h.root.join("combined").is_symlink(), host == "fedora");
+    }
+}
+
+#[test]
+fn invalid_file_filters_block_deployment() {
+    let h = Home::new();
+    for (filter, error) in [
+        ("platform='fedora'", "unknown field"),
+        ("os='fedora'", "unknown variant"),
+        ("os='macos'\ndistro='fedora'", "distro requires Linux"),
+        ("distro=''", "invalid distro ID"),
+        ("distro='Fedora Linux'", "invalid distro ID"),
+        ("os='linux'\narch='arm64'", "invalid architecture"),
+    ] {
+        h.put(
+            "dot files/makeitso.toml",
+            &format!(
+                "[[files]]\nmode='link'\nsource='extras/skill'\ntarget='~/selected'\n{filter}"
+            ),
+        );
+        let message = h.simulated("mac", "apply", 1).1;
+        assert!(message.contains(error), "{filter}: {message}");
+        assert!(!h.root.join("selected").exists());
+    }
+}

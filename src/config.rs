@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    model::{Mode, Platform},
+    model::{Mode, Os},
     packages::{BrewConfig, DnfConfig, FlatpakConfig, Packages},
 };
 
@@ -31,7 +31,8 @@ pub struct FileSpec {
     pub mode: Mode,
     pub source: String,
     pub target: String,
-    pub platform: Option<Platform>,
+    pub os: Option<Os>,
+    pub distro: Option<String>,
     pub arch: Option<String>,
 }
 

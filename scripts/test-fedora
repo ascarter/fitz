@@ -20,6 +20,9 @@ flatpak = "latest"
 source = "sample"
 target = "~/.config/demo/sample"
 mode = "link"
+os = "linux"
+distro = "fedora"
+arch = "x86_64"
 TOML
 echo example > .config/makeitso/sample
 makeitso plan --verbose

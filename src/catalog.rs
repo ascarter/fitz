@@ -28,6 +28,31 @@ pub(crate) fn matches_arch(name: &str) -> Result<bool> {
     Ok(name == env::consts::ARCH)
 }
 
+fn matches_host(spec: &FileSpec, platform: Platform) -> Result<bool> {
+    if let Some(id) = &spec.distro {
+        ensure!(spec.os != Some(Os::Macos), "distro requires Linux");
+        ensure!(
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)),
+            "invalid distro ID {id:?}"
+        );
+    }
+    let arch_matches = spec
+        .arch
+        .as_deref()
+        .map(matches_arch)
+        .transpose()?
+        .unwrap_or(true);
+    Ok(arch_matches
+        && spec.os.is_none_or(|os| os == platform.os())
+        && spec
+            .distro
+            .as_deref()
+            .is_none_or(|id| Some(id) == platform.distro()))
+}
+
 fn target(home: &Path, value: &str, mode: Mode) -> Result<PathBuf> {
     let (key, rest) = value.split_once('/').unwrap_or((value, ""));
     let base = match key {
@@ -82,13 +107,11 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         }
         if only != Some(Scope::Packages) {
             for (index, spec) in manifest.files.iter().enumerate() {
-                if spec.platform.is_some_and(|p| p != platform)
-                    || spec.arch.as_deref().map(matches_arch).transpose()? == Some(false)
-                {
-                    continue;
-                }
                 let location = origin.strip_prefix(&root).unwrap_or(&origin);
                 let label = format!("{} files[{}]", location.display(), index + 1);
+                if !matches_host(spec, platform).with_context(|| label.clone())? {
+                    continue;
+                }
                 expand(&home, &base, spec, &label, &mut files, &mut protected)
                     .with_context(|| label)?;
             }

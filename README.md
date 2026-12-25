@@ -241,7 +241,13 @@ target = "${XDG_CONFIG_HOME}"
 mode = "copy-flat"
 source = "fonts"
 target = "~/Library/Fonts"
-platform = "macos"
+os = "macos"
+
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "${XDG_DATA_HOME}/fonts"
+os = "linux"
 ```
 
 | Mode | Source | Result |
@@ -253,8 +259,24 @@ platform = "macos"
 | `copy-files` | Directory | One copy per file preserving subdirectories |
 | `copy-flat` | Directory | Copies by basename, rejecting collisions |
 
-Optional `platform` (`macos`, `fedora`) and `arch` (`aarch64`, `x86_64`)
-filter mappings. Targets must start with `~/`, `${XDG_CONFIG_HOME}/`,
+Each file mode supports three optional filters. All specified filters must
+match. Omit a filter to accept any value. Unmatched rules skip source
+lookup and target checks.
+
+| Filter | Matches |
+|---|---|
+| `os` | `macos` or `linux` |
+| `distro` | Exact Linux distribution ID, such as `fedora` |
+| `arch` | `aarch64` or `x86_64` |
+
+For example, combine `distro = "fedora"` and `arch = "x86_64"` for a file
+specific to x86-64 Fedora. A distribution implies Linux. Pairing it with
+`os = "macos"` is an error. Fedora is currently the only supported Linux
+distribution. To migrate old rules, replace `platform = "macos"` with
+`os = "macos"` and `platform = "fedora"` with `distro = "fedora"`.
+For portable Linux rules such as fonts, use `os = "linux"` alone.
+
+Targets must start with `~/`, `${XDG_CONFIG_HOME}/`,
 `${XDG_DATA_HOME}/` or `${XDG_BIN_HOME}/`. Defaults are `~/.config`,
 `~/.local/share` and `~/.local/bin`. Use real paths for sources and target
 parents. Source and target overlap and nested targets are rejected.

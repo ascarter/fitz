@@ -1,11 +1,33 @@
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf};
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Platform {
     Macos,
     Fedora,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Os {
+    Macos,
+    Linux,
+}
+
+impl Platform {
+    pub(crate) fn os(self) -> Os {
+        match self {
+            Self::Macos => Os::Macos,
+            Self::Fedora => Os::Linux,
+        }
+    }
+
+    pub(crate) fn distro(self) -> Option<&'static str> {
+        match self {
+            Self::Macos => None,
+            Self::Fedora => Some("fedora"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Deserialize)]
