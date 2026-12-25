@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     env::consts::ARCH,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Default, Deserialize)]
@@ -19,7 +19,6 @@ pub struct BrewConfig {
     packages: Packages,
     casks: Packages,
     sources: BTreeMap<String, Tap>,
-    brewfiles: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -233,7 +232,6 @@ pub struct Resolver {
     pub brew: Brew,
     pub dnf: Dnf,
     pub flatpak: Flatpaks,
-    pub brewfiles: Vec<(PathBuf, String)>,
     owners: BTreeMap<String, (Request, String)>,
 }
 
@@ -273,11 +271,6 @@ impl Resolver {
                     let at = format!("{} [brew.sources] {name}", origin.display());
                     self.record(&name.to_ascii_lowercase(), Request::Tap(tap.url), &at)?;
                 }
-                self.brewfiles.extend(
-                    brew.brewfiles
-                        .into_iter()
-                        .map(|file| (origin.to_owned(), file)),
-                );
             }
             Platform::Fedora => {
                 for (id, source) in dnf.sources {
@@ -402,8 +395,6 @@ mod tests {
               {manager = "flatpak", name = "org.signal.Signal", remote = "apps"},
             ]
 
-            [brew]
-            brewfiles = ["Brewfile"]
             [brew.sources]
             "Owner/Tap" = {}
             [brew.casks]
@@ -425,10 +416,6 @@ mod tests {
         assert_eq!(mac.brew.formulae, ["fd", "fzf"]);
         assert_eq!(mac.brew.casks, ["signal", "editor"]);
         assert_eq!(mac.brew.taps["owner/tap"], None);
-        assert_eq!(
-            mac.brewfiles,
-            [(PathBuf::from("base.toml"), "Brewfile".to_owned())]
-        );
         assert_eq!(mac.dnf, Dnf::default());
         assert_eq!(mac.flatpak, Flatpaks::default());
 
@@ -437,7 +424,6 @@ mod tests {
             load(&mut linux, Fedora, path, input).unwrap();
         }
         assert_eq!(linux.brew, Brew::default());
-        assert!(linux.brewfiles.is_empty());
         assert_eq!(linux.dnf.packages, ["fd-find", "fzf"]);
         assert_eq!(linux.dnf.groups, ["development-tools"]);
         assert_eq!(linux.dnf.copr, ["author/editor"]);

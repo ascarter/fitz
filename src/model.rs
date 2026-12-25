@@ -34,8 +34,6 @@ pub struct Brew {
     pub taps: BTreeMap<String, Option<String>>,
     pub formulae: Vec<String>,
     pub casks: Vec<String>,
-    /// Absolute file => SHA256 hex from local trust settings (empty if untrusted).
-    pub brewfiles: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

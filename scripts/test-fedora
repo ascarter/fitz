@@ -11,7 +11,7 @@ useradd --create-home demo
 runuser -u demo -- /bin/bash -se <<'USER'
 cd "$HOME"
 makeitso init
-cat > .config/dotfiles/makeitso.toml <<'TOML'
+cat > .config/makeitso/config.toml <<'TOML'
 [packages]
 rpm = "latest"
 flatpak = "latest"
@@ -21,14 +21,14 @@ source = "sample"
 target = "~/.config/demo/sample"
 mode = "link"
 TOML
-echo example > .config/dotfiles/sample
+echo example > .config/makeitso/sample
 makeitso plan --verbose
 makeitso apply
 makeitso status --verbose
 makeitso apply > repeat
 test ! -s repeat
 test -L .config/demo/sample
-cat >> .config/dotfiles/makeitso.toml <<'TOML'
+cat >> .config/makeitso/config.toml <<'TOML'
 [flatpak.sources]
 flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
 TOML

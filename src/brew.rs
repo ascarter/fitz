@@ -1,9 +1,9 @@
 use crate::{
     model::{Brew, Report, identifier},
-    process::{capture, digest, query, run},
+    process::{query, run},
     source::{https, needed, valid_endpoint},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, path::Path, process::Command};
 
 fn brew() -> Command {
@@ -13,33 +13,12 @@ fn brew() -> Command {
     cmd
 }
 
-fn trusted(path: &Path, expected: &str) -> Result<()> {
-    ensure!(
-        path.canonicalize()? == path && path.is_file() && !path.is_symlink(),
-        "invalid Brewfile {}",
-        path.display()
-    );
-    let hash = digest(path)?;
-    ensure!(
-        expected == hash,
-        "untrusted Brewfile {} (SHA256 {hash}). Review its Ruby code and pin the absolute path under [brewfiles] in $XDG_CONFIG_HOME/makeitso/trust.toml",
-        path.display()
-    );
-    Ok(())
-}
 fn check_name(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-+@".contains(&b))
         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
-fn bundle(action: &str, file: &Path) -> Command {
-    let mut cmd = brew();
-    cmd.args(["bundle", action, "--no-upgrade", "--file"])
-        .arg(file);
-    cmd
-}
-
 fn check_tap_url(name: &str, expected: &str) -> Result<()> {
     // tap-info can contact GitHub. Read the local origin of this tap only.
     let dir = query(brew().args(["--repository", name]))?;
@@ -95,9 +74,6 @@ fn pending(b: &Brew, report: &mut Report) -> Result<Brew> {
             "invalid Homebrew name {name:?}, use an unqualified formula or cask"
         )
     }
-    for (path, hash) in &b.brewfiles {
-        trusted(path, hash)?;
-    }
     todo.taps = pending_taps(b, report)?;
     for (kind, selected, missing) in [
         ("--formula", &b.formulae, &mut todo.formulae),
@@ -115,34 +91,6 @@ fn pending(b: &Brew, report: &mut Report) -> Result<Brew> {
                 missing.push(name.clone());
                 report.changes.push(format!("install  {item}"));
             }
-        }
-    }
-    for (path, hash) in &b.brewfiles {
-        trusted(path, hash)?;
-        let item = format!("Brewfile {}", path.display());
-        let result = capture(bundle("check", path).arg("--verbose"))?;
-        let message = format!(
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        if result.status.success() {
-            report.satisfied.push(item)
-        } else if result.status.code() == Some(1)
-            && !message.contains("Error:")
-            && message.contains("dependencies")
-            && (message.contains("can't satisfy") || message.contains("not satisfied"))
-        {
-            todo.brewfiles.insert(path.clone(), hash.clone());
-            report
-                .changes
-                .push(format!("install  {item}\n{}", message.trim()));
-        } else {
-            bail!(
-                "cannot check {item} ({}): {}",
-                result.status,
-                message.trim()
-            )
         }
     }
     Ok(todo)
@@ -169,10 +117,6 @@ pub fn apply(b: &Brew) -> Result<()> {
         if !names.is_empty() {
             run(brew().args(["install", kind]).args(names))?;
         }
-    }
-    for (file, hash) in todo.brewfiles {
-        trusted(&file, &hash)?;
-        run(&mut bundle("install", &file))?;
     }
     Ok(())
 }

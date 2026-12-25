@@ -68,7 +68,13 @@ pub fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
             ensure!(!path.as_os_str().is_empty(), "empty configuration path");
             std::path::absolute(path)?
         }
-        None => xdg(&home()?, "XDG_CONFIG_HOME", ".config")?.join("dotfiles/makeitso.toml"),
+        None => {
+            let dir = match env::var_os("MAKEITSO_CONFIG_DIR").filter(|s| !s.is_empty()) {
+                Some(dir) => std::path::absolute(dir)?,
+                None => xdg(&home()?, "XDG_CONFIG_HOME", ".config")?.join("makeitso"),
+            };
+            dir.join("config.toml")
+        }
     };
     ensure!(
         path.file_name().is_some(),
@@ -83,10 +89,10 @@ pub fn init(explicit: Option<&Path>) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(
-        br#"# makeitso.toml
-# Preview with makeitso plan, then deploy with makeitso apply.
-# Paths are relative to the file declaring them. Split declarations if needed.
-# include = ["makeitso.d/*.toml"]
+        br#"# Preview with makeitso plan, then deploy with makeitso apply.
+# config.toml also loads conf.d/*.toml. Both use this directory for paths.
+# Optional extra files can be included before the first table.
+# include = ["extra.toml"]
 
 [packages]
 # neovim = "latest"
@@ -155,12 +161,12 @@ pub fn relative(base: &Path, value: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read(path: &Path) -> Result<Manifest> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-// A single '*' in the final component is enough for makeitso.d/*.toml.
+// A single '*' in the final component is enough for conf.d/*.toml.
 // Keep globbing independent of the shell, and never descend recursively.
 fn includes(base: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
     let path = Path::new(pattern);
@@ -200,11 +206,18 @@ fn includes(base: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
     Ok(matches)
 }
 
+pub struct Loaded {
+    pub origin: PathBuf,
+    pub base: PathBuf,
+    pub manifest: Manifest,
+}
+
 #[derive(Default)]
 struct Loader {
+    fragments: Option<PathBuf>,
     active: Vec<PathBuf>,
     visited: BTreeSet<PathBuf>,
-    manifests: Vec<(PathBuf, Manifest)>,
+    manifests: Vec<Loaded>,
 }
 
 impl Loader {
@@ -234,21 +247,44 @@ impl Loader {
             path.display()
         );
         let parent = path.parent().context("missing manifest parent")?;
+        // A fragment has the same base even if it was explicitly included first.
+        let base = if self.fragments.as_deref() == Some(parent) {
+            parent.parent().context("missing config root")?
+        } else {
+            parent
+        }
+        .to_owned();
         self.active.push(path.clone());
         for pattern in &manifest.include {
             let origin = || format!("{} include {pattern:?}", path.display());
-            for child in includes(parent, pattern).with_context(origin)? {
+            for child in includes(&base, pattern).with_context(origin)? {
                 self.visit(child).with_context(origin)?;
             }
         }
+        self.manifests.push(Loaded {
+            origin: path,
+            base: base.clone(),
+            manifest,
+        });
+        // Keep the entry active so an implicit fragment cannot include it back.
+        if self.active.len() == 1
+            && let Some(dir) = &self.fragments
+            && (dir.is_symlink() || dir.try_exists()?)
+        {
+            for fragment in includes(&base, "conf.d/*.toml").context("loading conf.d")? {
+                self.visit(fragment)?;
+            }
+        }
         self.active.pop();
-        self.manifests.push((path, manifest));
         Ok(())
     }
 }
 
-pub fn load(path: PathBuf) -> Result<Vec<(PathBuf, Manifest)>> {
+pub fn load(path: PathBuf) -> Result<Vec<Loaded>> {
     let mut loader = Loader::default();
+    if path.file_name().is_some_and(|n| n == "config.toml") {
+        loader.fragments = Some(path.with_file_name("conf.d"));
+    }
     loader.visit(path)?;
     Ok(loader.manifests)
 }

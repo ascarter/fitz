@@ -6,7 +6,7 @@ use std::{path::PathBuf, process::ExitCode};
 #[derive(Parser)]
 #[command(version, arg_required_else_help = true)]
 struct Cli {
-    /// Manifest (defaults to MAKEITSO_CONFIG or $XDG_CONFIG_HOME/dotfiles/makeitso.toml)
+    /// Manifest (overrides MAKEITSO_CONFIG, then MAKEITSO_CONFIG_DIR/config.toml, then $XDG_CONFIG_HOME/makeitso/config.toml)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
     #[command(subcommand)]

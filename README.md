@@ -21,7 +21,7 @@ cargo build --locked --release
 scripts/demo
 ```
 
-The demo creates a temporary home and loads the [example manifest](examples/makeitso.toml).
+The demo creates a temporary home and loads the [example manifest](examples/config.toml).
 It previews one link and one copy, applies both, verifies them and checks that
 a second apply is quiet. The preview and deployment show the same destinations.
 The demo removes the temporary home on exit. It uses no Git or package commands.
@@ -30,7 +30,7 @@ The demo removes the temporary home on exit. It uses no Git or package commands.
 
 Use `target/release/makeitso` until the binary is on PATH. Run
 `makeitso init` for an optional, commented starter file. It refuses to
-overwrite a file. You can also create `~/.config/dotfiles/makeitso.toml`
+overwrite a file. You can also create `~/.config/makeitso/config.toml`
 yourself. No checkout, registration or separate host settings are required.
 
 ```toml
@@ -50,7 +50,8 @@ that location is an error.
 
 1. `--config PATH`
 2. `MAKEITSO_CONFIG` pointing to a file
-3. `$XDG_CONFIG_HOME/dotfiles/makeitso.toml`, normally `~/.config/dotfiles/makeitso.toml`
+3. `$MAKEITSO_CONFIG_DIR/config.toml`
+4. `$XDG_CONFIG_HOME/makeitso/config.toml`, normally `~/.config/makeitso/config.toml`
 
 Explicit relative entry points resolve from the current directory. There is
 no automatic search up the directory tree. Set an absolute environment
@@ -58,30 +59,36 @@ variable to use the same entry point from every directory.
 
 ### Split a manifest
 
+With `config.toml` as the entry point, makeitso also loads adjacent
+`conf.d/*.toml` files in lexical order after the main file. The directory
+is optional. Both the main file and these fragments resolve includes and
+file sources from the directory containing `config.toml`. Other included
+files resolve paths from their own directory. A differently named entry
+point loads only its explicit includes.
+
 An `include` list belongs at the top level, before any table headers.
 Any TOML file can serve as an entry point.
 
 ```toml
-include = ["common.toml", "makeitso.d/*.toml"]
+include = ["common.toml", "optional/*.toml"]
 
 [brew.casks]
 ghostty = "latest"
 ```
 
-Paths for includes, file sources and Brewfiles resolve from the declaring
-file. A file in `makeitso.d/` can reference `../config/editor`. Includes
-are depth-first in list order. One `*` in the final filename component
-matches files in lexical order, excluding hidden names unless the pattern
-starts with a dot. An existing directory may have no matches. Missing
+Explicit includes are depth-first in list order. One `*` in the final
+filename component matches files in lexical order, excluding hidden names
+unless the pattern starts with a dot. A glob can match zero files. Missing
 directories, missing literal files, cycles and nesting beyond 64 files
 are errors. Repeated files are read once. Identical applicable declarations
 coalesce and conflicts report their origins. There is no override order.
 
 Schema version 1 is implicit. Unknown fields and unsupported versions
-are errors. To migrate the earlier preview, select a root manifest, include
-the desired files explicitly, and adjust paths relative to their declaring
-files. Remove the old host settings, profile selectors and adoption flag.
-Use the sections below for packages and sources.
+are errors. To migrate the earlier preview, put the base declarations in
+`config.toml` and move always-on fragments into `conf.d/`. Include optional
+files explicitly. Replace any Homebrew bundle with formula, cask and tap
+declarations. There is no host registration, approval file or local database.
+Review changes before pulling a configuration that deploys shell startup files.
 
 ## Commands
 
@@ -120,7 +127,7 @@ Review the error and run `plan` before retrying.
 
 **Upgrades affect every installed package managed by each selected manager**,
 including packages absent from the manifest. A manager participates when the
-resolved selection contains packages or sources for it, including Brewfiles.
+resolved selection contains packages or sources for it.
 A file-only update still synchronizes Git and skips package managers.
 
 | Selected manager | Upgrade commands |
@@ -177,28 +184,15 @@ optionally specifying a custom HTTPS origin. Checking an explicit tap
 origin uses Git to read that tap's local configuration.
 
 ```toml
-[brew]
-brewfiles = ["packages/Brewfile"]
+[brew.packages]
+fzf = "latest"
+
+[brew.casks]
+ghostty = "latest"
 
 [brew.sources]
 "owner/tap" = {}
 ```
-
-**Brewfiles execute Ruby even during checks.** Review the file and its
-dependencies first. Run `shasum -a 256 packages/Brewfile` in the configuration
-directory. Pin the digest separately on this machine in
-`$XDG_CONFIG_HOME/makeitso/trust.toml`, normally `~/.config/makeitso/trust.toml`.
-Use the absolute path and lowercase SHA-256 shown by the diagnostic.
-
-```toml
-[brewfiles]
-"/absolute/path/to/packages/Brewfile" = "replace-with-reviewed-sha256"
-```
-
-Keep trust settings outside the downloaded configuration. A changed file
-needs renewed review. The pin covers only the named file. Bundle checks
-and installs use `--no-upgrade`. Avoid declaring the same package directly
-and through a Brewfile.
 
 ### DNF and Flatpak sources
 
@@ -240,8 +234,8 @@ An existing Flatpak installation works independently of DNF. Declare the
 ```toml
 [[files]]
 mode = "link-files"
-source = "config/editor"
-target = "${XDG_CONFIG_HOME}/editor"
+source = "config"
+target = "${XDG_CONFIG_HOME}"
 
 [[files]]
 mode = "copy-flat"
@@ -264,6 +258,11 @@ filter mappings. Targets must start with `~/`, `${XDG_CONFIG_HOME}/`,
 `${XDG_DATA_HOME}/` or `${XDG_BIN_HOME}/`. Defaults are `~/.config`,
 `~/.local/share` and `~/.local/bin`. Use real paths for sources and target
 parents. Source and target overlap and nested targets are rejected.
+
+For `link-files`, `copy-files` and `copy-flat`, a bare prefix such as
+`${XDG_CONFIG_HOME}` or `~` is also valid. In the example above,
+`config/zsh/.zshrc` becomes a link at `~/.config/zsh/.zshrc` by default.
+The directory stays real and an unrelated local `zshrc.local` stays in place.
 
 Recursive modes include dotfiles, untracked files and Git-ignored files.
 They skip `.git`, `.hg`, `.svn`, `.DS_Store`, `Thumbs.db` and `._*`.

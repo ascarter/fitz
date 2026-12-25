@@ -8,11 +8,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 HOME=$(cd "$tmp" && pwd -P)
 export HOME
-unset MAKEITSO_CONFIG XDG_CONFIG_HOME XDG_DATA_HOME XDG_BIN_HOME
+unset MAKEITSO_CONFIG MAKEITSO_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_BIN_HOME
 echo 'Create a temporary manifest and add the example files'
 "$exe" init
-root=$HOME/.config/dotfiles
-cp -R examples/config examples/makeitso.d examples/makeitso.toml "$root/"
+root=$HOME/.config/makeitso
+cp -R examples/config examples/conf.d examples/config.toml "$root/"
 echo 'Preview one link and one copy'
 "$exe" plan --only files
 echo 'Deploy them in the temporary home'

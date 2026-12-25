@@ -5,7 +5,6 @@ use crate::{
     packages::Resolver,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -21,12 +20,6 @@ pub struct Deployment {
     pub flatpak: Flatpaks,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Trust {
-    brewfiles: BTreeMap<PathBuf, String>,
-}
-
 pub(crate) fn matches_arch(name: &str) -> Result<bool> {
     ensure!(
         matches!(name, "aarch64" | "x86_64"),
@@ -35,10 +28,8 @@ pub(crate) fn matches_arch(name: &str) -> Result<bool> {
     Ok(name == env::consts::ARCH)
 }
 
-fn target(home: &Path, value: &str) -> Result<PathBuf> {
-    let (key, rest) = value
-        .split_once('/')
-        .context("expected ~/path or XDG prefix")?;
+fn target(home: &Path, value: &str, mode: Mode) -> Result<PathBuf> {
+    let (key, rest) = value.split_once('/').unwrap_or((value, ""));
     let base = match key {
         "~" => home.to_owned(),
         "${XDG_CONFIG_HOME}" => xdg(home, "XDG_CONFIG_HOME", ".config")?,
@@ -46,6 +37,10 @@ fn target(home: &Path, value: &str) -> Result<PathBuf> {
         "${XDG_BIN_HOME}" => xdg(home, "XDG_BIN_HOME", ".local/bin")?,
         _ => bail!("unsupported path prefix {key:?}"),
     };
+    if rest.is_empty() && matches!(mode, Mode::LinkFiles | Mode::CopyFiles | Mode::CopyFlat) {
+        ensure!(base != Path::new("/"), "refusing filesystem root as target");
+        return Ok(base);
+    }
     ensure!(
         !rest.is_empty()
             && !rest.contains('\0')
@@ -59,15 +54,19 @@ fn target(home: &Path, value: &str) -> Result<PathBuf> {
 
 pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Result<Deployment> {
     let home = config::home()?;
-    let trust_path = xdg(&home, "XDG_CONFIG_HOME", ".config")?.join("makeitso/trust.toml");
-    let mut protected = vec![trust_path.clone()];
+    let mut protected = Vec::new();
     let root = entry
         .parent()
         .context("missing configuration directory")?
         .to_owned();
     let mut packages = Resolver::default();
     let mut files = Vec::new();
-    for (origin, manifest) in config::load(entry)? {
+    for config::Loaded {
+        origin,
+        base,
+        manifest,
+    } in config::load(entry)?
+    {
         protected.push(origin.clone());
         if only != Some(Scope::Files) {
             packages
@@ -90,37 +89,9 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
                 }
                 let location = origin.strip_prefix(&root).unwrap_or(&origin);
                 let label = format!("{} files[{}]", location.display(), index + 1);
-                let base = origin.parent().context("missing manifest parent")?;
-                expand(&home, base, spec, &label, &mut files, &mut protected)
+                expand(&home, &base, spec, &label, &mut files, &mut protected)
                     .with_context(|| label)?;
             }
-        }
-    }
-    if !packages.brewfiles.is_empty() {
-        let trust: Trust = if trust_path.try_exists()? {
-            ensure!(
-                trust_path.is_file() && trust_path.canonicalize()? == trust_path,
-                "expected independent regular trust file {}",
-                trust_path.display()
-            );
-            config::read(&trust_path)?
-        } else {
-            Trust::default()
-        };
-        for (origin, name) in packages.brewfiles {
-            let path = relative(
-                origin.parent().context("missing Brewfile parent")?,
-                Path::new(&name),
-            )
-            .with_context(|| format!("{} Brewfile {name}", origin.display()))?;
-            ensure!(
-                path.is_file(),
-                "expected regular Brewfile {}",
-                path.display()
-            );
-            protected.push(path.clone());
-            let pin = trust.brewfiles.get(&path).cloned().unwrap_or_default();
-            packages.brew.brewfiles.insert(path, pin);
         }
     }
     // Preserve declaration order while coalescing exact duplicates in large trees.
@@ -145,7 +116,7 @@ fn expand(
 ) -> Result<()> {
     let src = relative(base, Path::new(&spec.source))
         .with_context(|| format!("unsafe or missing source {:?}", spec.source))?;
-    let dst = target(home, &spec.target)?;
+    let dst = target(home, &spec.target, spec.mode)?;
     protected.push(src.clone());
     let mut add = |source: PathBuf, target: PathBuf, mode: Mode| {
         files.push(Mapping {

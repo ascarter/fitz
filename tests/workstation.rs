@@ -118,8 +118,18 @@ printf '%s\n' "$@" >> "$HOME/installed""#,
         checked(cmd, code)
     }
     fn simulated(&self, platform: &str, action: &str, code: i32) -> (String, String) {
+        self.simulated_at(platform, action, code, "makeitso.toml")
+    }
+    fn simulated_at(
+        &self,
+        platform: &str,
+        action: &str,
+        code: i32,
+        entry: &str,
+    ) -> (String, String) {
         let out = self
             .cmd(Command::new(env::current_exe().unwrap()))
+            .env("MAKEITSO_CONFIG", self.repo.join(entry))
             .args(["--exact", "simulated_host", "--nocapture"])
             .env("TEST_HOST", platform)
             .env("TEST_ACTION", action)
@@ -282,32 +292,12 @@ fn native_cli() {
 }
 
 #[test]
-fn brewfile_trust_is_local_and_content_bound() {
-    use sha2::{Digest, Sha256};
+fn removed_brewfile_option_fails_before_running_homebrew() {
     let h = Home::new();
-    h.put(
-        "dot files/makeitso.toml",
-        "schema_version=1\n[brew]\nbrewfiles=['Brewfile']",
-    );
-    h.put("dot files/Brewfile", "fixture");
-    h.stub(
-        "brew",
-        r#"test "$1 $2" = "bundle check"; echo checked >> "$HOME/events""#,
-    );
-    h.simulated("mac", "plan", 1);
+    h.put("dot files/makeitso.toml", "[brew]\nbrewfiles=['Brewfile']");
+    h.stub("brew", r#"echo called >> "$HOME/events""#);
+    assert!(h.simulated("mac", "plan", 1).1.contains("unknown field"));
     assert_eq!(h.read("events"), "");
-    h.put(
-        ".config/makeitso/trust.toml",
-        &format!(
-            "[brewfiles]\n'{}'='{:x}'",
-            h.repo.join("Brewfile").display(),
-            Sha256::digest("fixture")
-        ),
-    );
-    h.simulated("mac", "plan", 0);
-    h.put("dot files/Brewfile", "changed");
-    h.simulated("mac", "plan", 1);
-    assert_eq!(h.read("events"), "checked\n");
 }
 
 #[test]
@@ -457,13 +447,9 @@ fn automatic_adoption_preserves_hard_links() {
 }
 
 #[test]
-fn file_targets_may_not_clobber_sources_or_trust() {
+fn file_targets_may_not_clobber_sources_or_manifests() {
     let h = Home::new();
-    for target in [
-        "~/DOT FILES/extras/skill",
-        "~/dot files/makeitso.toml",
-        "~/.config/makeitso/trust.toml",
-    ] {
+    for target in ["~/DOT FILES/extras/skill", "~/dot files/makeitso.toml"] {
         h.put(
             "dot files/makeitso.toml",
             &format!("[[files]]\nsource='extras/skill'\nmode='link'\ntarget='{target}'"),
@@ -552,7 +538,7 @@ fn init_honors_xdg_and_rejects_existing_symlink() {
             .unwrap()
     };
     checked(run(), 0);
-    let config = h.root.join("custom/dotfiles/makeitso.toml");
+    let config = h.root.join("custom/makeitso/config.toml");
     assert!(config.is_file());
     fs::remove_file(&config).unwrap();
     symlink(h.root.join("absent"), &config).unwrap();
@@ -782,4 +768,100 @@ fn update_deploys_fetched_manifest_on_first_run() {
     assert_eq!(h.read("out"), "updated");
     h.simulated("mac", "status", 0);
     assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn discovery_prefers_cli_then_file_then_directory_then_xdg() {
+    let h = Home::new();
+    let init = || {
+        let mut c = h.cmd(Command::new(env!("CARGO_BIN_EXE_makeitso")));
+        c.arg("init")
+            .env("MAKEITSO_CONFIG_DIR", "alternate home")
+            .env("MAKEITSO_CONFIG", "file.toml")
+            .env("XDG_CONFIG_HOME", h.root.join("xdg"));
+        c
+    };
+    checked(
+        init().args(["--config", "explicit.toml"]).output().unwrap(),
+        0,
+    );
+    assert!(h.root.join("explicit.toml").is_file());
+    checked(init().output().unwrap(), 0);
+    assert!(h.root.join("file.toml").is_file());
+    checked(init().env_remove("MAKEITSO_CONFIG").output().unwrap(), 0);
+    assert!(h.root.join("alternate home/config.toml").is_file());
+    assert!(!h.root.join("xdg").exists());
+}
+
+#[test]
+fn automatic_fragments_use_root_paths_and_preserve_local_files() {
+    let h = Home::new();
+    h.put("dot files/config.toml", "include=['conf.d/00.toml']");
+    h.put("dot files/conf.d/00.toml", "include=['shared.toml']");
+    h.put(
+        "dot files/shared.toml",
+        "[[files]]\nsource='extras/skill'\ntarget='~/first'\nmode='link'",
+    );
+    h.put(
+        "dot files/conf.d/20.toml",
+        "[[files]]\nsource='extras/skill'\ntarget='~/last'\nmode='link'",
+    );
+    h.put(
+        "dot files/conf.d/10.toml",
+        r#"[[files]]
+mode = "link-files"
+source = "config"
+target = "${XDG_CONFIG_HOME}"
+"#,
+    );
+    h.put("dot files/conf.d/.disabled.toml", "invalid syntax");
+    h.put(".config/editor/init.local", "private");
+    let run = |action| h.simulated_at("mac", action, 0, "config.toml").0;
+    let plan = run("plan");
+    assert_eq!(plan.matches("~/first").count(), 1);
+    let middle = plan.find("~/.config/editor/init").unwrap();
+    assert!(plan.find("~/first").unwrap() < middle && middle < plan.find("~/last").unwrap());
+    run("apply");
+    assert!(h.root.join(".config/editor/init").is_symlink());
+    assert!(!h.root.join(".config/editor").is_symlink());
+    assert_eq!(h.read(".config/editor/init.local"), "private");
+    assert!(!run("apply").contains("link "));
+    run("status");
+}
+
+#[test]
+fn broken_fragments_block_the_default_entry_only() {
+    let h = Home::new();
+    h.put("dot files/config.toml", "[packages]\nbeta='latest'");
+    h.put("dot files/conf.d/bad.toml", "include=['config.toml']");
+    let run = || h.simulated_at("mac", "apply", 1, "config.toml").1;
+    assert!(run().contains("circular include"));
+    h.put("dot files/conf.d/bad.toml", "invalid syntax");
+    assert!(run().contains("bad.toml"));
+    fs::rename(h.repo.join("conf.d"), h.repo.join("elsewhere")).unwrap();
+    symlink("elsewhere", h.repo.join("conf.d")).unwrap();
+    assert!(run().contains("symlink"));
+    assert_eq!(h.read("events"), "");
+    h.simulated("mac", "plan", 0);
+}
+
+#[test]
+fn root_targets_reject_single_files_and_manifest_overlap() {
+    let h = Home::new();
+    for mode in ["link", "copy", "link-directory"] {
+        h.put(
+            "dot files/makeitso.toml",
+            &format!("[[files]]\nmode='{mode}'\nsource='extras'\ntarget='${{XDG_CONFIG_HOME}}'"),
+        );
+        assert!(h.simulated("mac", "plan", 1).1.contains("unsafe path"));
+    }
+    h.put(
+        "dot files/config/dot files/makeitso.toml",
+        "would overwrite input",
+    );
+    h.put(
+        "dot files/makeitso.toml",
+        "[[files]]\nmode='link-files'\nsource='config'\ntarget='~'",
+    );
+    assert!(h.simulated("mac", "apply", 1).1.contains("overlaps input"));
 }
