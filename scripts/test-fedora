@@ -3,8 +3,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 runtime=${CONTAINER_RUNTIME:-docker}
-"$runtime" run --rm -i --platform linux/amd64 \
-    -v "$PWD/target/release/outpost:/usr/local/bin/outpost:ro" \
+# Use the runner's native image, including on ARM64.
+bin=${CARGO_TARGET_DIR:-$PWD/target}/release/outpost
+"$runtime" run --rm -i \
+    -v "$bin:/usr/local/bin/outpost:ro" \
     registry.fedoraproject.org/fedora:latest /bin/bash -se <<'FEDORA'
 dnf -y install flatpak shadow-utils util-linux
 useradd --create-home demo
@@ -22,8 +24,8 @@ target = "~/.config/demo/sample"
 mode = "link"
 os = "linux"
 distro = "fedora"
-arch = "x86_64"
 TOML
+printf 'arch = "%s"\n' "$(uname -m)" >> .config/outpost/config.toml
 echo example > .config/outpost/sample
 outpost plan --verbose
 outpost apply

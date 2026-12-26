@@ -1,0 +1,37 @@
+#!/bin/bash
+# Publish only the versioned artifacts produced by this workflow run.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+fail() { echo "release: $*" >&2; exit 1; }
+[[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/tags/v* ]] ||
+    fail 'Expected a version tag push'
+tag=${GITHUB_REF#refs/tags/}
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected vX.Y.Z'
+version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+[[ $tag == "v$version" ]] || fail "$tag does not match Cargo.toml version $version"
+
+assets=(install.sh)
+for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    name="outpost-$version-$target.tar.gz"
+    (
+        cd target/dist
+        [[ -s $name && -s $name.sha256 ]] || fail "Missing $name or checksum"
+        read -r hash filename < "$name.sha256"
+        [[ $filename == "$name" ]] || fail "Incorrect checksum filename for $name"
+        if command -v sha256sum >/dev/null; then
+            actual=$(sha256sum < "$name")
+        else
+            actual=$(shasum -a 256 < "$name")
+        fi
+        [[ ${actual%% *} == "$hash" ]] || fail "Checksum mismatch for $name"
+    )
+    assets+=("target/dist/$name" "target/dist/$name.sha256")
+done
+
+set -- --repo "${GITHUB_REPOSITORY:?}" --verify-tag --title "Outpost $tag" --generate-notes
+notes="releases/$tag.md"
+if [[ -s $notes ]]; then
+    set -- "$@" --notes "$(cat "$notes")"
+fi
+gh release create "$tag" "$@" "${assets[@]}"

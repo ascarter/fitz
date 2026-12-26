@@ -26,6 +26,36 @@ It previews one link and one copy, applies both, verifies them and checks that
 a second apply is quiet. The preview and deployment show the same destinations.
 The demo removes the temporary home on exit. It uses no Git or package commands.
 
+## Install a release
+
+Starting with v0.1.0, each [GitHub Release](https://github.com/ascarter/outpost/releases)
+includes an installer, three native archives and their SHA-256 checksums.
+Download `install.sh` from the desired release, review it, and run it as a
+regular user. To install the latest published release, use these commands.
+
+```sh
+curl -fL https://github.com/ascarter/outpost/releases/latest/download/install.sh -o install.sh
+# Review install.sh before running it.
+sh install.sh
+~/.local/bin/outpost --version
+```
+
+The installer selects the archive for the current machine and verifies its
+checksum. It installs only `~/.local/bin/outpost` and leaves shell startup
+files alone. To pin a release, pass `--version X.Y.Z`. To verify against
+an independently obtained digest, pass `--sha256 HASH`. To replace an
+existing standalone installation, supply `--replace-sha256` with the current
+binary's digest.
+
+| Platform | Rust target |
+|---|---|
+| Apple Silicon macOS | `aarch64-apple-darwin` |
+| Linux AMD64 | `x86_64-unknown-linux-gnu` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` |
+
+Both Linux builds target conventional DNF-based Fedora. A Linux archive does
+not imply compatibility with other distributions.
+
 ## Install from source
 
 The Cargo package is `outpost-cli` and the executable is `outpost`.
@@ -320,34 +350,46 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 scripts/package
 scripts/test-installer
+scripts/test-release
 ```
 
-Tests use temporary homes, local Git repositories and isolated command
-stubs. CI builds Apple Silicon and Linux x86_64 archives in `target/dist`.
-It runs the demo on macOS and `scripts/test-fedora` on Linux using a
-disposable Fedora container. The Fedora check requires Docker or a
-compatible `CONTAINER_RUNTIME`, network access and a Linux x86_64 build.
-It checks real inventory and file deployment. Vendor enrollment and host
-upgrades require separate disposable-machine testing.
+Use `sh install.sh --archive PATH --sha256 HASH` for a local archive.
+The release rehearsal uses temporary files and a stub GitHub CLI. It never
+contacts GitHub.
 
-For a local release archive, use `sh install.sh --archive PATH --sha256 HASH`.
-For a published version, use `sh install.sh --version X.Y.Z` with an optional
-independently verified `--sha256`. The installer places the executable in
-`~/.local/bin/outpost` without modifying shell startup files. To replace
-a standalone installation supply `--replace-sha256` with its current digest.
+## GitHub Actions and releases
 
-## Preparing a GitHub release
+Branch pushes, pull requests and manual runs build and test all three targets
+on native GitHub runners. These runs retain build artifacts for inspection.
+The macOS runner runs the demo. Both Linux runners exercise the built binary
+in a native Fedora container, checking inventory and file deployment.
+Running `scripts/test-fedora` locally requires a Linux build, Docker or a
+compatible `CONTAINER_RUNTIME`, and network access. Vendor enrollment and
+host upgrades need separate disposable-machine testing.
 
-Keep the version in `Cargo.toml`, `Cargo.lock` and the installer default
-in sync. Run the checks above, then tag the tested commit `vX.Y.Z`.
-The check workflow retains build artifacts for each platform. Publication
-is manual. For a release on `ascarter/outpost`, attach the following files
-from the successful tag build, unpacking the Actions artifact wrappers first.
+### Publish a release
 
-- `outpost-X.Y.Z-aarch64-apple-darwin.tar.gz` and its `.sha256` file
-- `outpost-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` and its `.sha256` file
+1. Set the version in `Cargo.toml` and the default in `install.sh`. Run
+   `cargo check` to refresh `Cargo.lock`. The installer test checks that its
+   default matches the built binary.
+2. Optionally add `releases/vX.Y.Z.md` with highlights or migration notes.
+   GitHub generates change notes automatically and prepends your highlights.
+3. Commit the release changes and push them to `main`. Once the checks pass,
+   tag that commit and push the tag. For the first release, use the following
+   commands from the tested commit.
 
-Each archive contains `outpost` and the MIT license. The installer expects
-the tag and asset names above.
+   ```sh
+   git tag -a v0.1.0 -m "Outpost v0.1.0"
+   git push origin refs/tags/v0.1.0
+   ```
+
+Pushing a stable `vX.Y.Z` tag triggers publication. The workflow rebuilds
+and tests the tagged commit on all three runners. Only the release job
+receives write access, using the repository's built-in GitHub token.
+It verifies the version and each archive checksum before creating a
+published GitHub Release with `install.sh`, one
+`outpost-X.Y.Z-<target>.tar.gz` per platform and the three matching
+`.sha256` files. Each archive contains the executable and the MIT license.
+The workflow does not replace an existing release.
 
 [MIT license](LICENSE)

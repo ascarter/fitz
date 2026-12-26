@@ -1,0 +1,57 @@
+#!/bin/bash
+# Rehearse tag publication with local fixtures and a stand-in for the GitHub CLI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp"/{scripts,releases,target/dist,bin}
+cp scripts/release "$tmp/scripts/"
+cp install.sh Cargo.toml "$tmp/"
+cd "$tmp"
+
+version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+export GITHUB_REPOSITORY=example/outpost GITHUB_EVENT_NAME=push GITHUB_REF="refs/tags/v$version"
+export PATH="$PWD/bin:$PATH"
+cat > bin/gh <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" > arguments
+[[ $1 == release && $2 == create && $3 == "${GITHUB_REF#refs/tags/}" ]]
+STUB
+chmod +x bin/gh
+checksum=(shasum -a 256)
+if command -v sha256sum >/dev/null; then checksum=(sha256sum); fi
+for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    name=outpost-$version-$target.tar.gz
+    (cd target/dist && echo "$target" > "$name" && "${checksum[@]}" "$name" > "$name.sha256")
+done
+
+echo 'Manual highlights' > "releases/v$version.md"
+scripts/release
+grep -Fxq "$GITHUB_REPOSITORY" arguments
+grep -Fxq -- --verify-tag arguments
+grep -Fxq -- --generate-notes arguments
+grep -Fxq 'Manual highlights' arguments
+grep -Fxq install.sh arguments
+for file in target/dist/*; do grep -Fxq "$file" arguments; done
+rm "releases/v$version.md" arguments
+scripts/release
+grep -Fxq -- --generate-notes arguments
+if grep -Fxq -- --notes arguments; then exit 1; fi
+rm arguments
+
+reject() {
+    if scripts/release >log 2>&1 || [[ -e arguments ]]; then
+        echo 'Expected release to stop before invoking gh' >&2
+        exit 1
+    fi
+    grep -Fq "$1" log
+}
+GITHUB_EVENT_NAME=pull_request reject 'Expected a version tag push'
+GITHUB_REF=refs/heads/main reject 'Expected a version tag push'
+GITHUB_REF=refs/tags/vnext reject 'Expected vX.Y.Z'
+GITHUB_REF="refs/tags/v${version}0" reject 'does not match'
+echo damaged >> "target/dist/$name"
+reject 'Checksum mismatch'
+rm "target/dist/$name"
+reject 'Missing'
+echo 'Release rehearsal passed'
