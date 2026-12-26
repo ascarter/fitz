@@ -53,7 +53,7 @@ pub struct Mapping {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Brew {
-    pub taps: BTreeMap<String, Option<String>>,
+    pub taps: BTreeMap<String, String>,
     pub formulae: Vec<String>,
     pub casks: Vec<String>,
 }

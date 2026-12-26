@@ -15,11 +15,14 @@ struct Home {
 }
 
 const BASE: &str = r#"
-[packages]
+[packages.brew]
 alpha = "latest"
 beta = "latest"
-[brew.casks]
+[packages.cask]
 gamma = "latest"
+[packages.dnf]
+alpha = "latest"
+beta = "latest"
 [[files]]
 mode = "link-files"
 source = "config/editor"
@@ -228,7 +231,7 @@ fn bad_inputs_and_collisions() {
         ("schema_version=2", "schema_version"),
         ("schema_version=1\nunknown=true", "unknown field"),
         (
-            "schema_version=1\n[brew.packages]\n'--force'={}",
+            "schema_version=1\n[packages.brew]\n'--force'={}",
             "invalid Homebrew",
         ),
         (
@@ -313,19 +316,19 @@ fn fedora_source_order_and_repeat_apply() {
         "dot files/fitz.toml",
         r#"
 schema_version=1
-[dnf.packages]
+[packages.dnf]
 alpha={}
 beta={}
 "@tools"={}
-[dnf.sources]
+[sources.dnf]
 community={copr="team/editor"}
-[dnf.sources.vendor]
+[sources.dnf.vendor]
 url="https://example.org/vendor.repo"
 expected_url="https://example.org/packages"
-[flatpak.sources.apps]
+[sources.flatpak.apps]
 url="https://example.org/apps.flatpakrepo"
 expected_url="https://example.org/apps"
-[flatpak.packages]
+[packages.flatpak]
 "org.example.Editor" = {remote="apps"}
 "#,
     );
@@ -391,7 +394,7 @@ esac"#);
 fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
     let h = Home::new();
     let manifest = format!(
-        "schema_version=1\n[dnf.packages.demo]\nurl='https://example.org/demo.rpm'\narch='{}'\n",
+        "schema_version=1\n[packages.dnf.demo]\nurl='https://example.org/demo.rpm'\narch='{}'\n",
         env::consts::ARCH
     );
     h.put(
@@ -473,11 +476,11 @@ fn ignored_architecture_and_conflicting_source_definitions() {
         "x86_64"
     };
     let manifest = format!(
-        "schema_version=1\n[dnf.packages]\nalpha={{}}\n[dnf.packages.vendor]\narch='{other}'\nurl='https://example.org/a.rpm'"
+        "schema_version=1\n[packages.dnf]\nalpha={{}}\n[packages.dnf.vendor]\narch='{other}'\nurl='https://example.org/a.rpm'"
     );
     h.put("dot files/fitz.toml", &manifest);
     h.simulated("fedora", "status", 0);
-    let declaration = "[dnf.sources.editor]\nexpected_url='https://example.org/r'\n";
+    let declaration = "[sources.dnf.editor]\nexpected_url='https://example.org/r'\n";
     h.put(
         "dot files/a.toml",
         &format!("{declaration}url='https://example.org/1.repo'"),
@@ -506,10 +509,10 @@ fn native_arch_package_selection_and_repository_expansion() {
         &format!(
             r#"
 schema_version=1
-[dnf.packages]
+[packages.dnf]
 native={{arch="{arch}"}}
 foreign={{arch="{other}"}}
-[dnf.sources.repo]
+[sources.dnf.repo]
 url="https://example.org/source.repo"
 expected_url="https://example.org/packages/$basearch"
 "#
@@ -528,7 +531,9 @@ fn init_preserves_existing_manifest_and_respects_explicit_path() {
     h.cli(&["init", "--config", "new.toml"], 0);
     let settings: toml::Value = toml::from_str(&h.read("new.toml")).unwrap();
     assert_eq!(settings.as_table().unwrap().len(), 1);
-    assert!(settings["packages"].as_table().unwrap().is_empty());
+    for section in ["brew", "cask", "dnf"] {
+        assert!(settings["packages"][section].as_table().unwrap().is_empty());
+    }
     assert_eq!(h.read("events"), "");
 }
 
@@ -558,10 +563,10 @@ fn flatpak_only_never_runs_dnf_or_rpm() {
     h.put(
         "dot files/fitz.toml",
         r#"schema_version=1
-[flatpak.sources.apps]
+[sources.flatpak.apps]
 url="https://example.org/apps.flatpakrepo"
 expected_url="https://example.org/apps"
-[flatpak.packages]
+[packages.flatpak]
 "org.example.Editor" = {remote="apps"}"#,
     );
     for tool in ["rpm", "dnf", "sudo"] {
@@ -593,14 +598,14 @@ fn dnf_variants_and_invalid_options() {
     ] {
         h.put(
             manifest,
-            &format!("schema_version=1\n[dnf.packages]\ndemo={bad}"),
+            &format!("schema_version=1\n[packages.dnf]\ndemo={bad}"),
         );
         h.simulated("fedora", "apply", 1);
     }
     h.put(
         manifest,
         r#"schema_version=1
-[dnf.packages]
+[packages.dnf]
 demo = [
  {arch="x86_64",url="https://example.org/x86_64.rpm"},
  {arch="aarch64",url="https://example.org/aarch64.rpm"},
@@ -627,7 +632,7 @@ fn nested_includes_globs_are_lexical_local_and_unique() {
     );
     h.put("dot files/parts/.ignored.toml", "invalid");
     h.put("dot files/parts/b.toml","include=['../shared.toml']\n[[files]]\nsource='../extras/skill'\ntarget='~/second'\nmode='link'");
-    h.put("dot files/shared.toml", "[packages]\nalpha='latest'");
+    h.put("dot files/shared.toml", "[packages.brew]\nalpha='latest'");
     h.put(
         "dot files/parts/a.toml",
         "[[files]]\nsource='../config/editor/init'\ntarget='~/first'\nmode='copy'",
@@ -661,7 +666,7 @@ fn bad_includes_and_file_collisions_prevent_installation() {
         ),
         ("some_setting=true", "unknown field"),
     ] {
-        h.put("dot files/fitz.toml","include=['parts/extra.toml']\n[packages]\nbeta='latest'\n[[files]]\nmode='copy'\nsource='config/editor/init'\ntarget='~/out'");
+        h.put("dot files/fitz.toml","include=['parts/extra.toml']\n[packages.brew]\nbeta='latest'\n[[files]]\nmode='copy'\nsource='config/editor/init'\ntarget='~/out'");
         h.put("dot files/parts/extra.toml", child);
         let err = h.simulated("mac", "apply", 1).1;
         assert!(
@@ -707,7 +712,7 @@ fn update_preflights_and_no_sync_bypasses_git() {
     );
     h.put(
         "dot files/fitz.toml",
-        "[packages]\nalpha='latest'\n[[files]]\nsource='extras/skill'\ntarget='~/out'\nmode='link'",
+        "[packages.brew]\nalpha='latest'\n[[files]]\nsource='extras/skill'\ntarget='~/out'\nmode='link'",
     );
     h.put("out", "user content");
     h.simulated("mac", "update", 1);
@@ -838,7 +843,7 @@ target = "${XDG_CONFIG_HOME}"
 #[test]
 fn broken_fragments_block_the_default_entry_only() {
     let h = Home::new();
-    h.put("dot files/config.toml", "[packages]\nbeta='latest'");
+    h.put("dot files/config.toml", "[packages.brew]\nbeta='latest'");
     h.put("dot files/conf.d/bad.toml", "include=['config.toml']");
     let run = || h.simulated_at("mac", "apply", 1, "config.toml").1;
     assert!(run().contains("circular include"));

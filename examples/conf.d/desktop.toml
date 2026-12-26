@@ -1,15 +1,15 @@
-[brew.casks]
+[packages.cask]
 ghostty = "latest"
 
-[dnf.sources]
+[sources.dnf]
 ghostty = { copr = "scottames/ghostty" }
 
-[dnf.packages]
+[packages.dnf]
 ghostty = "latest"
 flatpak = "latest"
 
-[flatpak.sources]
+[sources.flatpak]
 flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
 
-[flatpak.packages]
+[packages.flatpak]
 "org.signal.Signal" = { remote = "flathub" }

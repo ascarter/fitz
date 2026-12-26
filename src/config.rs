@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     model::{Mode, Os},
-    packages::{BrewConfig, DnfConfig, FlatpakConfig, Packages},
+    packages::{Packages, Sources},
 };
 
 #[derive(Default, Deserialize)]
@@ -19,9 +19,7 @@ pub struct Manifest {
     schema_version: Option<u32>,
     include: Vec<String>,
     pub packages: Packages,
-    pub brew: BrewConfig,
-    pub dnf: DnfConfig,
-    pub flatpak: FlatpakConfig,
+    pub sources: Sources,
     pub files: Vec<FileSpec>,
 }
 
@@ -95,7 +93,14 @@ pub fn init(explicit: Option<&Path>) -> Result<()> {
 # Optional extra files can be included before the first table.
 # include = ["extra.toml"]
 
-[packages]
+[packages.brew]
+# neovim = "latest"
+# ripgrep = "latest"
+
+[packages.cask]
+# ghostty = "latest"
+
+[packages.dnf]
 # neovim = "latest"
 # ripgrep = "latest"
 "#,

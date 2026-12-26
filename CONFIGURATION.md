@@ -32,7 +32,7 @@ Any TOML file can serve as an entry point.
 ```toml
 include = ["common.toml", "optional/*.toml"]
 
-[brew.casks]
+[packages.cask]
 ghostty = "latest"
 ```
 
@@ -45,26 +45,22 @@ coalesce and conflicts report their origins. There is no override order.
 
 ## Package declarations
 
-The shared `[packages]` table uses Homebrew formulae on macOS and DNF on
-Fedora. The key is the default native package name. `"latest"` requests
-the current native package when installing. During `apply`, any installed
-version satisfies the declaration. Native managers resolve dependencies.
+Use the native name as the key in each section. Fitz reads Homebrew
+formulae and casks on macOS, and DNF packages and user Flatpaks on Fedora.
+List a tool under each manager you use, even when its name is the same.
 
 ```toml
-[packages]
+[packages.brew]
+fd = "latest"
 fzf = "latest"
-fd = [
-    { manager = "brew" },
-    { manager = "dnf", name = "fd-find" },
-]
-
-[brew.packages]
 "postgresql@17" = "latest"
 
-[brew.casks]
+[packages.cask]
 ghostty = "latest"
 
-[dnf.packages]
+[packages.dnf]
+fd-find = "latest"
+fzf = "latest"
 "@development-tools" = "latest"
 vendor-cli = { arch = "x86_64" }
 vendor-app = [
@@ -73,44 +69,40 @@ vendor-app = [
 ]
 ```
 
-A table can set `manager`, `name`, `arch` and `version`. An empty table
-has the same effect as `"latest"`. Manager sections supply the manager
-implicitly. `cask = true` selects a Homebrew cask. Arrays describe
-alternatives for a single logical package. The host may match zero
-or one alternative. Overlapping alternatives are errors. On Fedora,
-both DNF and Flatpak are applicable.
+`"latest"` and `{ version = "latest" }` ask the manager to install its
+current candidate when a package is missing. Any installed version
+satisfies `apply`. Use `update` for upgrades.
 
-### Homebrew
+An options table can restrict a package to one `arch`. For alternatives,
+give each table a distinct architecture. Fitz selects the matching entry.
+Repeated identical declarations merge. Conflicting declarations identify
+both files.
 
-Use unqualified formula and cask names. Add a tap by its native name,
-optionally specifying a custom HTTPS origin. Checking an explicit tap
-origin uses Git to read that tap's local configuration.
+### Homebrew sources
+
+Formulae and casks share taps. Use unqualified package names and provide
+the HTTPS Git URL of each tap. Fitz checks the local Git origin against
+this URL, including when the tap is already installed.
 
 ```toml
-[brew.packages]
-fzf = "latest"
-
-[brew.casks]
-ghostty = "latest"
-
-[brew.sources]
-"owner/tap" = {}
+[sources.brew]
+"owner/tools" = { url = "https://github.com/owner/homebrew-tools" }
 ```
 
 ### DNF and Flatpak sources
 
 ```toml
-[dnf.sources]
+[sources.dnf]
 editor = { copr = "owner/project" }
 vendor = { url = "https://example.org/vendor.repo", expected_url = "https://example.org/repo/$basearch" }
 
-[dnf.packages]
+[packages.dnf]
 flatpak = "latest"
 
-[flatpak.sources]
+[sources.flatpak]
 flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
 
-[flatpak.packages]
+[packages.flatpak]
 "org.signal.Signal" = { remote = "flathub" }
 ```
 

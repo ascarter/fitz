@@ -1,3 +1,7 @@
-[packages]
+[packages.brew]
+neovim = "latest"
+ripgrep = "latest"
+
+[packages.dnf]
 neovim = "latest"
 ripgrep = "latest"

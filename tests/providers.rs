@@ -78,10 +78,9 @@ impl Sandbox {
 fn taps_precede_install_and_check_custom_origins_offline() {
     let s = Sandbox::new(
         r#"
-[brew.sources]
-"owner/tap"={}
+[sources.brew]
 "team/tools"={url="https://example.org/team.git"}
-[brew.packages]
+[packages.brew]
 editor="latest"
 "#,
     );
@@ -114,7 +113,7 @@ echo https://example.org/team.git"#,
     let events = s.events();
     assert_eq!(
         events,
-        "tap owner/tap\ntap team/tools https://example.org/team.git\ninstall --formula editor\n"
+        "tap team/tools https://example.org/team.git\ninstall --formula editor\n"
     );
     s.stub("git", "echo https://example.org/another.git");
     assert!(s.run("mac/update", 1).contains("unexpected remote"));
@@ -123,7 +122,7 @@ echo https://example.org/team.git"#,
 
 #[test]
 fn upgrades_require_explicit_update_and_stop_on_failure() {
-    let s = Sandbox::new("[packages]\neditor='latest'");
+    let s = Sandbox::new("[packages.brew]\neditor='latest'");
     s.stub(
         "brew",
         r#"case "$1" in
@@ -148,9 +147,9 @@ fn upgrades_require_explicit_update_and_stop_on_failure() {
 fn dnf_flatpak_upgrade_and_unpinned_endpoint_checks() {
     let s = Sandbox::new(
         r#"
-[dnf.sources]
+[sources.dnf]
 editor={url="https://example.org/editor.repo"}
-[flatpak.sources]
+[sources.flatpak]
 apps={url="https://example.org/apps.flatpakrepo"}
 "#,
     );
@@ -192,7 +191,7 @@ printf 'enabled = 1\npkg_gpgcheck = 1\nsslverify = 1\nbaseurl = https://example.
 fn expected_url_enforces_origin_and_signatures_are_still_required() {
     let s = Sandbox::new(
         r#"
-[flatpak.sources]
+[sources.flatpak]
 apps={url="https://example.org/apps.flatpakrepo",expected_url="https://example.org/apps/"}
 "#,
     );
@@ -233,7 +232,7 @@ apps={url="https://example.org/apps.flatpakrepo",expected_url="https://example.o
 fn dnf_rejects_unexpected_or_unverified_repo_before_enrollment() {
     let s = Sandbox::new(
         r#"
-[dnf.sources]
+[sources.dnf]
 editor={url="https://example.org/editor.repo",expected_url="https://example.org/editor"}
 "#,
     );

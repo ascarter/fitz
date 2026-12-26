@@ -14,7 +14,7 @@ runuser -u demo -- /bin/bash -se <<'USER'
 cd "$HOME"
 fitz init
 cat > .config/fitz/config.toml <<'TOML'
-[packages]
+[packages.dnf]
 rpm = "latest"
 flatpak = "latest"
 
@@ -34,7 +34,7 @@ fitz apply > repeat
 test ! -s repeat
 test -L .config/demo/sample
 cat >> .config/fitz/config.toml <<'TOML'
-[flatpak.sources]
+[sources.flatpak]
 flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
 TOML
 fitz plan --only packages --verbose > flatpak-plan

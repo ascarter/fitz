@@ -95,14 +95,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         protected.push(origin.clone());
         if only != Some(Scope::Files) {
             packages
-                .add(
-                    platform,
-                    &origin,
-                    manifest.packages,
-                    manifest.brew,
-                    manifest.dnf,
-                    manifest.flatpak,
-                )
+                .add(platform, &origin, manifest.packages, manifest.sources)
                 .with_context(|| format!("packages in {}", origin.display()))?;
         }
         if only != Some(Scope::Packages) {

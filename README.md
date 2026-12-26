@@ -18,11 +18,15 @@ on your `PATH`.
 
 ## Configure your workstation
 
-Run `fitz init` to create `~/.config/fitz/config.toml`. Uncomment the
-packages you want or add your own.
+Run `fitz init` to create `~/.config/fitz/config.toml`. Use the native
+package names for each platform you manage.
 
 ```toml
-[packages]
+[packages.brew]
+neovim = "latest"
+ripgrep = "latest"
+
+[packages.dnf]
 neovim = "latest"
 ripgrep = "latest"
 ```

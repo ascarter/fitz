@@ -40,7 +40,7 @@ fn check_tap_url(name: &str, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn pending_taps(b: &Brew, report: &mut Report) -> Result<BTreeMap<String, Option<String>>> {
+fn pending_taps(b: &Brew, report: &mut Report) -> Result<BTreeMap<String, String>> {
     let mut missing = BTreeMap::new();
     if b.taps.is_empty() {
         return Ok(missing);
@@ -49,15 +49,15 @@ fn pending_taps(b: &Brew, report: &mut Report) -> Result<BTreeMap<String, Option
         ensure!(
             name.split_once('/')
                 .is_some_and(|(owner, tap)| identifier(owner) && identifier(tap))
-                && url.as_deref().is_none_or(https),
+                && https(url),
             "invalid Homebrew tap {name:?}"
         );
     }
     let taps = query(brew().arg("tap"))?;
     for (name, url) in &b.taps {
         let present = taps.lines().any(|line| line.eq_ignore_ascii_case(name));
-        if present && let Some(expected) = url {
-            check_tap_url(name, expected)?;
+        if present {
+            check_tap_url(name, url)?;
         }
         if needed(report, present, "brew tap", name) {
             missing.insert(name.clone(), url.clone());
@@ -106,7 +106,7 @@ pub fn apply(b: &Brew) -> Result<()> {
     let todo = pending(b, &mut Report::default())?;
     if !todo.taps.is_empty() {
         for (name, url) in todo.taps {
-            run(brew().arg("tap").arg(name).args(url))?;
+            run(brew().arg("tap").arg(name).arg(url))?;
         }
         ensure!(
             pending_taps(b, &mut Report::default())?.is_empty(),
