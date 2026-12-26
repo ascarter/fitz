@@ -276,6 +276,26 @@ fn fail_closed_on_queries_and_native_failures() {
 }
 
 #[test]
+fn completion_does_not_load_the_manifest() {
+    let h = Home::new();
+    h.put("dot files/fitz.toml", "invalid toml");
+    let (script, errors) = h.cli(&["completion", "zsh"], 0);
+    assert!(errors.is_empty(), "{errors}");
+    assert!(script.starts_with("#compdef fitz\n"));
+    for item in [
+        "--config",
+        "--only",
+        "fonts",
+        "--no-sync",
+        "compdef _fitz fitz",
+    ] {
+        assert!(script.contains(item), "missing {item}");
+    }
+    h.cli(&["completion", "unknown"], 2);
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
 fn native_cli() {
     let h = Home::new();
     let help = h.cli(&["--help"], 0).0;

@@ -205,6 +205,7 @@ non-executable files. A reported saved original must be reviewed before retrying
 
 | Command | Behavior | Exit 0 |
 |---|---|---|
+| `completion <shell>` | Generate a shell completion script without loading configuration | Script written to stdout |
 | `init` | Write a commented manifest | Created a new file |
 | `plan` | Inspect packages, files and fonts | No blockers, even if changes are pending |
 | `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |

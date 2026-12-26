@@ -20,3 +20,4 @@ tempfile = "3"
 sha2 = "0.10"
 rustix = { version = "1", features = ["fs", "process"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+clap_complete = "4"

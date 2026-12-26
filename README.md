@@ -16,6 +16,15 @@ curl -fsSL https://ascarter.dev/fitz/install | sh
 The installer puts `fitz` in `~/.local/bin`. Make sure that directory is
 on your `PATH`.
 
+## Shell completion
+
+Run `fitz completion --help` to list shells. For Zsh, add the following
+after `compinit` in your `.zshrc`. No manifest is required.
+
+```zsh
+source <(fitz completion zsh)
+```
+
 ## Configure your workstation
 
 Run `fitz init` to create `~/.config/fitz/config.toml`. Use the native

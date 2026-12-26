@@ -1,4 +1,5 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use fitz_cli::{Action, Platform, Scope, run};
 use std::{path::PathBuf, process::ExitCode};
 
@@ -15,6 +16,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Print a shell completion script
+    Completion {
+        #[arg(value_enum)]
+        shell: Shell,
+    },
     /// Create a commented manifest without overwriting an existing file
     Init,
     /// Show pending changes and conflicts
@@ -63,6 +69,12 @@ fn main() -> ExitCode {
 
 fn execute(cli: Cli) -> anyhow::Result<bool> {
     let (action, selection) = match cli.command {
+        Commands::Completion { shell } => {
+            let mut command = Cli::command();
+            let name = command.get_name().to_owned();
+            clap_complete::generate(shell, &mut command, name, &mut std::io::stdout());
+            return Ok(true);
+        }
         Commands::Init => {
             fitz_cli::init(cli.config.as_deref())?;
             return Ok(true);
