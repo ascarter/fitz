@@ -1,5 +1,5 @@
 //! Child processes isolate environment changes even under parallel cargo test.
-use fitz_cli::{Action, Platform};
+use fitz_cli::{Action, Platform, Scope};
 use std::{
     env, fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -163,7 +163,15 @@ fn simulated_host() {
         "fedora" => Platform::Fedora,
         _ => panic!(),
     };
-    let action = match env::var("TEST_ACTION").unwrap().as_str() {
+    let request = env::var("TEST_ACTION").unwrap();
+    let (action, only) = match request.split_once(" --only ") {
+        Some((action, scope)) => (
+            action,
+            Some(<Scope as clap::ValueEnum>::from_str(scope, false).unwrap()),
+        ),
+        None => (request.as_str(), None),
+    };
+    let action = match action {
         "plan" => Action::Plan { diff: true },
         "apply" => Action::Apply,
         "status" => Action::Status,
@@ -171,7 +179,7 @@ fn simulated_host() {
         "no-sync" => Action::Update { no_sync: true },
         _ => panic!(),
     };
-    match fitz_cli::run(platform, None, None, action, false) {
+    match fitz_cli::run(platform, None, only, action, false) {
         Ok(true) => std::process::exit(0),
         Ok(false) => std::process::exit(1),
         Err(err) => {
@@ -980,9 +988,9 @@ fn duplicate_zip_member_names_block_font_deployment() {
 fn font_preflight_is_isolated_and_preserves_existing_files() {
     let h = Home::new();
     h.put("dot files/fitz.toml", "[fonts]\nDemo={source='a.zip'}\n[[files]]\nmode='copy'\nsource='extras/skill'\ntarget='~/.local/share/fonts/ordinary'");
-    h.cli(&["plan", "--only", "files"], 0);
-    h.cli(&["plan", "--only", "packages"], 0);
-    h.cli(&["plan", "--only", "fonts"], 1);
+    h.simulated("fedora", "plan --only files", 0);
+    h.simulated("fedora", "plan --only packages", 0);
+    h.simulated("fedora", "plan --only fonts", 1);
     for entries in [
         vec![("../outside.ttf", "bad")],
         vec![("notes", "text")],
