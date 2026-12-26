@@ -30,11 +30,11 @@ publication after all three native builds pass.
 ## Publish
 
 From the tested commit, create and push the matching tag. For example,
-to publish version 0.1.0, run these commands.
+to publish version 0.2.0, run these commands.
 
 ```sh
-git tag -a v0.1.0 -m "Fitz v0.1.0"
-git push origin refs/tags/v0.1.0
+git tag -a v0.2.0 -m "Fitz v0.2.0"
+git push origin refs/tags/v0.2.0
 ```
 
 The workflow rebuilds the tag on Apple Silicon macOS, Linux AMD64 and
