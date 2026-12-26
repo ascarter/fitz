@@ -1,15 +1,15 @@
-# Outpost
+# Fitz
 
 *Make yourself at home.*
 
 Describe a workstation in TOML. Preview changes, install missing packages
 with native managers, and link or copy configuration files. The deployed
-workstation runs independently of Outpost. No daemon, shims or shell
+workstation runs independently of Fitz. No daemon, shims or shell
 activation are required.
 
 This is a development build for Apple Silicon macOS and conventional
 DNF5 Fedora. Fedora Atomic is unsupported. Supply the native package
-managers you need and run `outpost` as a regular user. Review manifests,
+managers you need and run `fitz` as a regular user. Review manifests,
 included files and third-party sources before using them.
 
 ## Try it in a temporary home
@@ -28,20 +28,20 @@ The demo removes the temporary home on exit. It uses no Git or package commands.
 
 ## Install a release
 
-Starting with v0.1.0, each [GitHub Release](https://github.com/ascarter/outpost/releases)
+Starting with v0.1.0, each [GitHub Release](https://github.com/ascarter/fitz/releases)
 includes an installer, three native archives and their SHA-256 checksums.
 Download `install.sh` from the desired release, review it, and run it as a
 regular user. To install the latest published release, use these commands.
 
 ```sh
-curl -fL https://github.com/ascarter/outpost/releases/latest/download/install.sh -o install.sh
+curl -fL https://github.com/ascarter/fitz/releases/latest/download/install.sh -o install.sh
 # Review install.sh before running it.
 sh install.sh
-~/.local/bin/outpost --version
+~/.local/bin/fitz --version
 ```
 
 The installer selects the archive for the current machine and verifies its
-checksum. It installs only `~/.local/bin/outpost` and leaves shell startup
+checksum. It installs only `~/.local/bin/fitz` and leaves shell startup
 files alone. To pin a release, pass `--version X.Y.Z`. To verify against
 an independently obtained digest, pass `--sha256 HASH`. To replace an
 existing standalone installation, supply `--replace-sha256` with the current
@@ -58,23 +58,23 @@ not imply compatibility with other distributions.
 
 ## Install from source
 
-The Cargo package is `outpost-cli` and the executable is `outpost`.
-The `outpost` package on crates.io belongs to another project. If you
-already have an `outpost` command, check its location with
-`command -v outpost` before installing.
+The Cargo package is `fitz-cli` and the executable is `fitz`.
+The `fitz` package on crates.io belongs to another project. If you
+already have a `fitz` command, check its location with
+`command -v fitz` before installing.
 
-Run these commands from a checkout of `ascarter/outpost`.
+Run these commands from a checkout of `ascarter/fitz`.
 
 ```sh
 cargo install --locked --path .
-outpost --version
+fitz --version
 ```
 
 ## Configure a workstation
 
-Use `target/release/outpost` until the binary is on PATH. Run
-`outpost init` for an optional, commented starter file. It refuses to
-overwrite a file. You can also create `~/.config/outpost/config.toml`
+Use `target/release/fitz` until the binary is on PATH. Run
+`fitz init` for an optional, commented starter file. It refuses to
+overwrite a file. You can also create `~/.config/fitz/config.toml`
 yourself. No checkout, registration or separate host settings are required.
 
 ```toml
@@ -84,18 +84,18 @@ ripgrep = "latest"
 ```
 
 ```sh
-outpost plan
-outpost apply
-outpost status --verbose
+fitz plan
+fitz apply
+fitz status --verbose
 ```
 
 The first configured location wins. An unreadable or missing file at
 that location is an error.
 
 1. `--config PATH`
-2. `OUTPOST_CONFIG` pointing to a file
-3. `$OUTPOST_CONFIG_DIR/config.toml`
-4. `$XDG_CONFIG_HOME/outpost/config.toml`, normally `~/.config/outpost/config.toml`
+2. `FITZ_CONFIG` pointing to a file
+3. `$FITZ_CONFIG_DIR/config.toml`
+4. `$XDG_CONFIG_HOME/fitz/config.toml`, normally `~/.config/fitz/config.toml`
 
 Explicit relative entry points resolve from the current directory. There is
 no automatic search up the directory tree. Set an absolute environment
@@ -103,7 +103,7 @@ variable to use the same entry point from every directory.
 
 ### Split a manifest
 
-With `config.toml` as the entry point, Outpost also loads adjacent
+With `config.toml` as the entry point, Fitz also loads adjacent
 `conf.d/*.toml` files in lexical order after the main file. The directory
 is optional. Both the main file and these fragments resolve includes and
 file sources from the directory containing `config.toml`. Other included
@@ -160,7 +160,7 @@ If the entry point is inside a Git worktree, it must be tracked and the
 current branch must have a configured upstream. The worktree must be clean,
 including untracked files other than ignored files. Detached HEAD, ongoing
 Git operations, local-only commits, divergence and fetch failures stop the
-update. Outpost fetches the upstream and fast-forwards only, reporting the
+update. Fitz fetches the upstream and fast-forwards only, reporting the
 old and new revisions. It does not stash, merge divergent history, switch
 branches or synchronize other repositories referenced by includes.
 
@@ -180,7 +180,7 @@ A file-only update still synchronizes Git and skips package managers.
 | DNF | `sudo dnf upgrade --refresh` |
 | Flatpak | `flatpak update --user` if available |
 
-Use `apply` for provisioning without a general upgrade. Outpost has no
+Use `apply` for provisioning without a general upgrade. Fitz has no
 self-update or automatic pruning.
 
 ## Package declarations
@@ -379,7 +379,7 @@ host upgrades need separate disposable-machine testing.
    commands from the tested commit.
 
    ```sh
-   git tag -a v0.1.0 -m "Outpost v0.1.0"
+   git tag -a v0.1.0 -m "Fitz v0.1.0"
    git push origin refs/tags/v0.1.0
    ```
 
@@ -388,7 +388,7 @@ and tests the tagged commit on all three runners. Only the release job
 receives write access, using the repository's built-in GitHub token.
 It verifies the version and each archive checksum before creating a
 published GitHub Release with `install.sh`, one
-`outpost-X.Y.Z-<target>.tar.gz` per platform and the three matching
+`fitz-X.Y.Z-<target>.tar.gz` per platform and the three matching
 `.sha256` files. Each archive contains the executable and the MIT license.
 The workflow does not replace an existing release.
 

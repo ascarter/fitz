@@ -1,28 +1,28 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=$("${CARGO_TARGET_DIR:-target}/release/outpost" --version)
-case "$version" in "outpost "*) version=${version#outpost } ;; *) exit 1 ;; esac
+version=$("${CARGO_TARGET_DIR:-target}/release/fitz" --version)
+case "$version" in "fitz "*) version=${version#fitz } ;; *) exit 1 ;; esac
 target=$(rustc -vV | sed -n 's/^host: //p')
-file=target/dist/outpost-$version-$target.tar.gz
+file=target/dist/fitz-$version-$target.tar.gz
 tar -xOzf "$file" LICENSE | cmp - LICENSE
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
-unset OUTPOST_CONFIG OUTPOST_CONFIG_DIR XDG_CONFIG_HOME XDG_BIN_HOME XDG_DATA_HOME
+unset FITZ_CONFIG FITZ_CONFIG_DIR XDG_CONFIG_HOME XDG_BIN_HOME XDG_DATA_HOME
 export HOME="$temp/home"
 mkdir "$HOME"
 check() { sh ./install.sh --archive "$file" --sha256 "$1"; }
 read -r hash filename <"$file.sha256"
 [ "${file##*/}" = "$filename" ]
 if check invalid 2>/dev/null; then exit 1; fi
-dest=$HOME/.local/bin/outpost
+dest=$HOME/.local/bin/fitz
 [ ! -e "$dest" ]
 check "$hash"
 check "$hash"
 "$dest" --version
 # The archive alone must work on a host without Cargo or Git on PATH.
 PATH=/nonexistent "$dest" init
-test -s "$HOME/.config/outpost/config.toml"
+test -s "$HOME/.config/fitz/config.toml"
 if PATH=/nonexistent "$dest" init 2>/dev/null; then exit 1; fi
 for command in plan apply status update; do
     PATH=/nonexistent "$dest" "$command" --help >/dev/null
@@ -55,7 +55,7 @@ case "$2" in
 esac
 SH
 chmod +x "$temp/stub/curl"
-RELEASE_URL="https://github.com/ascarter/outpost/releases/download/v$version/$filename" \
+RELEASE_URL="https://github.com/ascarter/fitz/releases/download/v$version/$filename" \
     ARCHIVE="$file" HOME="$temp/download" PATH="$temp/stub:$PATH" sh ./install.sh
-cmp "$dest" "$temp/download/.local/bin/outpost"
+cmp "$dest" "$temp/download/.local/bin/fitz"
 echo 'Installer tests passed'

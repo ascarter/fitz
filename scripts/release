@@ -13,7 +13,7 @@ version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
 
 assets=(install.sh)
 for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-    name="outpost-$version-$target.tar.gz"
+    name="fitz-$version-$target.tar.gz"
     (
         cd target/dist
         [[ -s $name && -s $name.sha256 ]] || fail "Missing $name or checksum"
@@ -29,7 +29,7 @@ for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linu
     assets+=("target/dist/$name" "target/dist/$name.sha256")
 done
 
-set -- --repo "${GITHUB_REPOSITORY:?}" --verify-tag --title "Outpost $tag" --generate-notes
+set -- --repo "${GITHUB_REPOSITORY:?}" --verify-tag --title "Fitz $tag" --generate-notes
 notes="releases/$tag.md"
 if [[ -s $notes ]]; then
     set -- "$@" --notes "$(cat "$notes")"

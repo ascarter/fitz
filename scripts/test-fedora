@@ -4,16 +4,16 @@ set -eu
 cd "$(dirname "$0")/.."
 runtime=${CONTAINER_RUNTIME:-docker}
 # Use the runner's native image, including on ARM64.
-bin=${CARGO_TARGET_DIR:-$PWD/target}/release/outpost
+bin=${CARGO_TARGET_DIR:-$PWD/target}/release/fitz
 "$runtime" run --rm -i \
-    -v "$bin:/usr/local/bin/outpost:ro" \
+    -v "$bin:/usr/local/bin/fitz:ro" \
     registry.fedoraproject.org/fedora:latest /bin/bash -se <<'FEDORA'
 dnf -y install flatpak shadow-utils util-linux
 useradd --create-home demo
 runuser -u demo -- /bin/bash -se <<'USER'
 cd "$HOME"
-outpost init
-cat > .config/outpost/config.toml <<'TOML'
+fitz init
+cat > .config/fitz/config.toml <<'TOML'
 [packages]
 rpm = "latest"
 flatpak = "latest"
@@ -25,19 +25,19 @@ mode = "link"
 os = "linux"
 distro = "fedora"
 TOML
-printf 'arch = "%s"\n' "$(uname -m)" >> .config/outpost/config.toml
-echo example > .config/outpost/sample
-outpost plan --verbose
-outpost apply
-outpost status --verbose
-outpost apply > repeat
+printf 'arch = "%s"\n' "$(uname -m)" >> .config/fitz/config.toml
+echo example > .config/fitz/sample
+fitz plan --verbose
+fitz apply
+fitz status --verbose
+fitz apply > repeat
 test ! -s repeat
 test -L .config/demo/sample
-cat >> .config/outpost/config.toml <<'TOML'
+cat >> .config/fitz/config.toml <<'TOML'
 [flatpak.sources]
 flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
 TOML
-outpost plan --only packages --verbose > flatpak-plan
+fitz plan --only packages --verbose > flatpak-plan
 grep 'flatpak-remote flathub' flatpak-plan
 USER
 FEDORA

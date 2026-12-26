@@ -45,10 +45,10 @@ jobs:
         run: scripts/test-fedora
       - uses: actions/upload-artifact@v7
         with:
-          name: outpost-${{ matrix.target }}
+          name: fitz-${{ matrix.target }}
           path: |
-            target/dist/outpost-*-${{ matrix.target }}.tar.gz
-            target/dist/outpost-*-${{ matrix.target }}.tar.gz.sha256
+            target/dist/fitz-*-${{ matrix.target }}.tar.gz
+            target/dist/fitz-*-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
 
   release:
@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: outpost-*
+          pattern: fitz-*
           merge-multiple: true
           path: target/dist
       - name: Verify assets and publish

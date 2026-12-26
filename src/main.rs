@@ -1,12 +1,12 @@
 use clap::{Args, Parser, Subcommand};
-use outpost_cli::{Action, Platform, Scope, run};
+use fitz_cli::{Action, Platform, Scope, run};
 use std::{path::PathBuf, process::ExitCode};
 
 /// Provision a workstation from a TOML manifest.
 #[derive(Parser)]
-#[command(name = "outpost", version, arg_required_else_help = true)]
+#[command(name = "fitz", version, arg_required_else_help = true)]
 struct Cli {
-    /// Manifest (overrides OUTPOST_CONFIG, then OUTPOST_CONFIG_DIR/config.toml, then $XDG_CONFIG_HOME/outpost/config.toml)
+    /// Manifest (overrides FITZ_CONFIG, then FITZ_CONFIG_DIR/config.toml, then $XDG_CONFIG_HOME/fitz/config.toml)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("outpost: {error:#}");
+            eprintln!("fitz: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
 fn execute(cli: Cli) -> anyhow::Result<bool> {
     let (action, selection) = match cli.command {
         Commands::Init => {
-            outpost_cli::init(cli.config.as_deref())?;
+            fitz_cli::init(cli.config.as_deref())?;
             return Ok(true);
         }
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),

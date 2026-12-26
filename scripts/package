@@ -8,16 +8,16 @@ case "$target" in
     *) echo "Unsupported release target: $target" >&2; exit 1 ;;
 esac
 cargo build --locked --release
-bin=${CARGO_TARGET_DIR:-target}/release/outpost
+bin=${CARGO_TARGET_DIR:-target}/release/fitz
 version=$("$bin" --version)
-version=${version#outpost }
-name=outpost-$version-$target.tar.gz
+version=${version#fitz }
+name=fitz-$version-$target.tar.gz
 mkdir -p target/dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp "$bin" LICENSE "$tmp/"
 export COPYFILE_DISABLE=1
-tar -czf "target/dist/$name" -C "$tmp" outpost LICENSE
+tar -czf "target/dist/$name" -C "$tmp" fitz LICENSE
 cd target/dist
 if command -v sha256sum >/dev/null; then
     sha256sum "$name" > "$name.sha256"

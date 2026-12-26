@@ -1,5 +1,5 @@
 //! Child processes isolate environment changes even under parallel cargo test.
-use outpost_cli::{Action, Platform};
+use fitz_cli::{Action, Platform};
 use std::{
     env, fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -48,7 +48,7 @@ impl Home {
             repo,
             bin,
         };
-        h.put("dot files/outpost.toml", BASE);
+        h.put("dot files/fitz.toml", BASE);
         h.put("dot files/config/editor/init", "hello\n");
         h.put("dot files/config/editor/nested/x", "config\n");
         h.put("dot files/fonts/Nested/My Font.otf", "font");
@@ -105,20 +105,20 @@ printf '%s\n' "$@" >> "$HOME/installed""#,
             .env_clear()
             .env("HOME", &self.root)
             .env("PATH", &self.bin)
-            .env("OUTPOST_CONFIG", self.repo.join("outpost.toml"))
+            .env("FITZ_CONFIG", self.repo.join("fitz.toml"))
             .env("GIT_CONFIG_NOSYSTEM", "1");
         cmd
     }
     fn cli(&self, args: &[&str], code: i32) -> (String, String) {
         let cmd = self
-            .cmd(Command::new(env!("CARGO_BIN_EXE_outpost")))
+            .cmd(Command::new(env!("CARGO_BIN_EXE_fitz")))
             .args(args)
             .output()
             .unwrap();
         checked(cmd, code)
     }
     fn simulated(&self, platform: &str, action: &str, code: i32) -> (String, String) {
-        self.simulated_at(platform, action, code, "outpost.toml")
+        self.simulated_at(platform, action, code, "fitz.toml")
     }
     fn simulated_at(
         &self,
@@ -129,7 +129,7 @@ printf '%s\n' "$@" >> "$HOME/installed""#,
     ) -> (String, String) {
         let out = self
             .cmd(Command::new(env::current_exe().unwrap()))
-            .env("OUTPOST_CONFIG", self.repo.join(entry))
+            .env("FITZ_CONFIG", self.repo.join(entry))
             .args(["--exact", "simulated_host", "--nocapture"])
             .env("TEST_HOST", platform)
             .env("TEST_ACTION", action)
@@ -168,7 +168,7 @@ fn simulated_host() {
         "no-sync" => Action::Update { no_sync: true },
         _ => panic!(),
     };
-    match outpost_cli::run(platform, None, None, action, false) {
+    match fitz_cli::run(platform, None, None, action, false) {
         Ok(true) => std::process::exit(0),
         Ok(false) => std::process::exit(1),
         Err(err) => {
@@ -240,10 +240,10 @@ fn bad_inputs_and_collisions() {
             "unsafe path",
         ),
     ] {
-        h.put("dot files/outpost.toml", extra);
+        h.put("dot files/fitz.toml", extra);
         assert!(h.simulated("mac", "apply", 1).1.contains(diagnostic));
     }
-    h.put("dot files/outpost.toml", BASE);
+    h.put("dot files/fitz.toml", BASE);
     h.put("dot files/fonts/Other/my font.otf", "other");
     assert!(h.simulated("mac", "apply", 1).1.contains("collision"));
     assert_eq!(h.read("events"), "");
@@ -276,11 +276,11 @@ fn fail_closed_on_queries_and_native_failures() {
 fn native_cli() {
     let h = Home::new();
     let help = h.cli(&["--help"], 0).0;
-    assert!(help.contains("Usage: outpost "));
-    assert!(help.contains("OUTPOST_CONFIG_DIR/config.toml"));
+    assert!(help.contains("Usage: fitz "));
+    assert!(help.contains("FITZ_CONFIG_DIR/config.toml"));
     assert_eq!(
         h.cli(&["--version"], 0).0.trim(),
-        concat!("outpost ", env!("CARGO_PKG_VERSION"))
+        concat!("fitz ", env!("CARGO_PKG_VERSION"))
     );
     h.cli(&["plan", "--bogus"], 2);
     if Platform::detect().is_err() {
@@ -300,7 +300,7 @@ fn native_cli() {
 #[test]
 fn removed_brewfile_option_fails_before_running_homebrew() {
     let h = Home::new();
-    h.put("dot files/outpost.toml", "[brew]\nbrewfiles=['Brewfile']");
+    h.put("dot files/fitz.toml", "[brew]\nbrewfiles=['Brewfile']");
     h.stub("brew", r#"echo called >> "$HOME/events""#);
     assert!(h.simulated("mac", "plan", 1).1.contains("unknown field"));
     assert_eq!(h.read("events"), "");
@@ -310,7 +310,7 @@ fn removed_brewfile_option_fails_before_running_homebrew() {
 fn fedora_source_order_and_repeat_apply() {
     let h = Home::new();
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         r#"
 schema_version=1
 [dnf.packages]
@@ -395,7 +395,7 @@ fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
         env::consts::ARCH
     );
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         &format!("{manifest}sha256='{}'", "0".repeat(64)),
     );
     h.stub("curl", r#"printf fake >"$9""#);
@@ -405,7 +405,7 @@ fn vendor_rpm_must_pass_identity_and_digest_before_sudo() {
             .1
             .contains("digest mismatch")
     );
-    h.put("dot files/outpost.toml", &manifest);
+    h.put("dot files/fitz.toml", &manifest);
     assert!(h.simulated("fedora", "apply", 1).1.contains("identity"));
     assert_eq!(h.read("events"), "");
 }
@@ -455,9 +455,9 @@ fn automatic_adoption_preserves_hard_links() {
 #[test]
 fn file_targets_may_not_clobber_sources_or_manifests() {
     let h = Home::new();
-    for target in ["~/DOT FILES/extras/skill", "~/dot files/outpost.toml"] {
+    for target in ["~/DOT FILES/extras/skill", "~/dot files/fitz.toml"] {
         h.put(
-            "dot files/outpost.toml",
+            "dot files/fitz.toml",
             &format!("[[files]]\nsource='extras/skill'\nmode='link'\ntarget='{target}'"),
         );
         assert!(h.simulated("mac", "apply", 1).1.contains("overlaps input"));
@@ -475,7 +475,7 @@ fn ignored_architecture_and_conflicting_source_definitions() {
     let manifest = format!(
         "schema_version=1\n[dnf.packages]\nalpha={{}}\n[dnf.packages.vendor]\narch='{other}'\nurl='https://example.org/a.rpm'"
     );
-    h.put("dot files/outpost.toml", &manifest);
+    h.put("dot files/fitz.toml", &manifest);
     h.simulated("fedora", "status", 0);
     let declaration = "[dnf.sources.editor]\nexpected_url='https://example.org/r'\n";
     h.put(
@@ -486,7 +486,7 @@ fn ignored_architecture_and_conflicting_source_definitions() {
         "dot files/b.toml",
         &format!("{declaration}url='https://example.org/2.repo'"),
     );
-    h.put("dot files/outpost.toml", "include=['a.toml','b.toml']");
+    h.put("dot files/fitz.toml", "include=['a.toml','b.toml']");
     let (_, err) = h.simulated("fedora", "apply", 1);
     assert!(err.contains("a.toml") && err.contains("b.toml"));
     assert_eq!(h.read("events"), "");
@@ -502,7 +502,7 @@ fn native_arch_package_selection_and_repository_expansion() {
         "aarch64"
     };
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         &format!(
             r#"
 schema_version=1
@@ -524,7 +524,7 @@ expected_url="https://example.org/packages/$basearch"
 fn init_preserves_existing_manifest_and_respects_explicit_path() {
     let h = Home::new();
     h.cli(&["init"], 1);
-    assert_eq!(h.read("dot files/outpost.toml"), BASE);
+    assert_eq!(h.read("dot files/fitz.toml"), BASE);
     h.cli(&["init", "--config", "new.toml"], 0);
     let settings: toml::Value = toml::from_str(&h.read("new.toml")).unwrap();
     assert_eq!(settings.as_table().unwrap().len(), 1);
@@ -536,15 +536,15 @@ fn init_preserves_existing_manifest_and_respects_explicit_path() {
 fn init_honors_xdg_and_rejects_existing_symlink() {
     let h = Home::new();
     let run = || {
-        h.cmd(Command::new(env!("CARGO_BIN_EXE_outpost")))
-            .env_remove("OUTPOST_CONFIG")
+        h.cmd(Command::new(env!("CARGO_BIN_EXE_fitz")))
+            .env_remove("FITZ_CONFIG")
             .env("XDG_CONFIG_HOME", h.root.join("custom"))
             .arg("init")
             .output()
             .unwrap()
     };
     checked(run(), 0);
-    let config = h.root.join("custom/outpost/config.toml");
+    let config = h.root.join("custom/fitz/config.toml");
     assert!(config.is_file());
     fs::remove_file(&config).unwrap();
     symlink(h.root.join("absent"), &config).unwrap();
@@ -556,7 +556,7 @@ fn init_honors_xdg_and_rejects_existing_symlink() {
 fn flatpak_only_never_runs_dnf_or_rpm() {
     let h = Home::new();
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         r#"schema_version=1
 [flatpak.sources.apps]
 url="https://example.org/apps.flatpakrepo"
@@ -581,7 +581,7 @@ esac"#,
 #[test]
 fn dnf_variants_and_invalid_options() {
     let h = Home::new();
-    let manifest = "dot files/outpost.toml";
+    let manifest = "dot files/fitz.toml";
     for bad in [
         "[]",
         "[{arch='aarch64'}, {arch='aarch64'}]",
@@ -622,7 +622,7 @@ demo = [
 fn nested_includes_globs_are_lexical_local_and_unique() {
     let h = Home::new();
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         "include=['parts/*.toml','parts/b.toml']",
     );
     h.put("dot files/parts/.ignored.toml", "invalid");
@@ -648,7 +648,7 @@ fn nested_includes_globs_are_lexical_local_and_unique() {
 fn bad_includes_and_file_collisions_prevent_installation() {
     let h = Home::new();
     for (child, expected) in [
-        ("include=['../outpost.toml']", "circular include"),
+        ("include=['../fitz.toml']", "circular include"),
         ("include=['missing.toml']", "missing.toml"),
         ("include=['**/*.toml']", "one '*'"),
         (
@@ -661,7 +661,7 @@ fn bad_includes_and_file_collisions_prevent_installation() {
         ),
         ("some_setting=true", "unknown field"),
     ] {
-        h.put("dot files/outpost.toml","include=['parts/extra.toml']\n[packages]\nbeta='latest'\n[[files]]\nmode='copy'\nsource='config/editor/init'\ntarget='~/out'");
+        h.put("dot files/fitz.toml","include=['parts/extra.toml']\n[packages]\nbeta='latest'\n[[files]]\nmode='copy'\nsource='config/editor/init'\ntarget='~/out'");
         h.put("dot files/parts/extra.toml", child);
         let err = h.simulated("mac", "apply", 1).1;
         assert!(
@@ -689,7 +689,7 @@ fn refuse_symlink_inputs_and_special_files_before_packages() {
     );
     assert!(h.simulated("mac", "apply", 1).1.contains("special file"));
     symlink("ignored.toml", h.repo.join("other.toml")).unwrap();
-    h.put("dot files/outpost.toml", "include=['other.toml']");
+    h.put("dot files/fitz.toml", "include=['other.toml']");
     assert!(h.simulated("mac", "apply", 1).1.contains("symlink"));
     assert_eq!(h.read("events"), "");
 }
@@ -706,7 +706,7 @@ fn update_preflights_and_no_sync_bypasses_git() {
     esac"#,
     );
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         "[packages]\nalpha='latest'\n[[files]]\nsource='extras/skill'\ntarget='~/out'\nmode='link'",
     );
     h.put("out", "user content");
@@ -751,7 +751,7 @@ fn update_deploys_fetched_manifest_on_first_run() {
         &["init", "-q", "--bare", "--initial-branch=main", "remote"],
     );
     git(".", &["clone", "-q", "remote", "publisher"]);
-    h.put("publisher/outpost.toml", "# initial");
+    h.put("publisher/fitz.toml", "# initial");
     let push = || {
         git("publisher", &["add", "."]);
         git("publisher", &["commit", "-qm", "publish"]);
@@ -760,7 +760,7 @@ fn update_deploys_fetched_manifest_on_first_run() {
     push();
     fs::rename(&h.repo, h.root.join("unused")).unwrap();
     git(".", &["clone", "-q", "remote", "dot files"]);
-    h.put("publisher/outpost.toml", "include=['part.toml']");
+    h.put("publisher/fitz.toml", "include=['part.toml']");
     h.put(
         "publisher/part.toml",
         "[[files]]\nmode='link'\nsource='new-file'\ntarget='~/out'",
@@ -780,10 +780,10 @@ fn update_deploys_fetched_manifest_on_first_run() {
 fn discovery_prefers_cli_then_file_then_directory_then_xdg() {
     let h = Home::new();
     let init = || {
-        let mut c = h.cmd(Command::new(env!("CARGO_BIN_EXE_outpost")));
+        let mut c = h.cmd(Command::new(env!("CARGO_BIN_EXE_fitz")));
         c.arg("init")
-            .env("OUTPOST_CONFIG_DIR", "alternate home")
-            .env("OUTPOST_CONFIG", "file.toml")
+            .env("FITZ_CONFIG_DIR", "alternate home")
+            .env("FITZ_CONFIG", "file.toml")
             .env("XDG_CONFIG_HOME", h.root.join("xdg"));
         c
     };
@@ -794,7 +794,7 @@ fn discovery_prefers_cli_then_file_then_directory_then_xdg() {
     assert!(h.root.join("explicit.toml").is_file());
     checked(init().output().unwrap(), 0);
     assert!(h.root.join("file.toml").is_file());
-    checked(init().env_remove("OUTPOST_CONFIG").output().unwrap(), 0);
+    checked(init().env_remove("FITZ_CONFIG").output().unwrap(), 0);
     assert!(h.root.join("alternate home/config.toml").is_file());
     assert!(!h.root.join("xdg").exists());
 }
@@ -856,17 +856,17 @@ fn root_targets_reject_single_files_and_manifest_overlap() {
     let h = Home::new();
     for mode in ["link", "copy", "link-directory"] {
         h.put(
-            "dot files/outpost.toml",
+            "dot files/fitz.toml",
             &format!("[[files]]\nmode='{mode}'\nsource='extras'\ntarget='${{XDG_CONFIG_HOME}}'"),
         );
         assert!(h.simulated("mac", "plan", 1).1.contains("unsafe path"));
     }
     h.put(
-        "dot files/config/dot files/outpost.toml",
+        "dot files/config/dot files/fitz.toml",
         "would overwrite input",
     );
     h.put(
-        "dot files/outpost.toml",
+        "dot files/fitz.toml",
         "[[files]]\nmode='link-files'\nsource='config'\ntarget='~'",
     );
     assert!(h.simulated("mac", "apply", 1).1.contains("overlaps input"));
@@ -880,7 +880,7 @@ fn font_destinations_follow_os_and_preserve_flat_copies() {
     ] {
         let h = Home::new();
         h.put(
-            "dot files/outpost.toml",
+            "dot files/fitz.toml",
             r#"
 [[files]]
 mode = "copy-flat"
@@ -916,7 +916,7 @@ fn file_filters_are_independent_and_all_must_match() {
     for host in ["mac", "fedora"] {
         let h = Home::new();
         h.put(
-            "dot files/outpost.toml",
+            "dot files/fitz.toml",
             &format!(
                 r#"
 [[files]]
@@ -976,7 +976,7 @@ fn invalid_file_filters_block_deployment() {
         ("os='linux'\narch='arm64'", "invalid architecture"),
     ] {
         h.put(
-            "dot files/outpost.toml",
+            "dot files/fitz.toml",
             &format!(
                 "[[files]]\nmode='link'\nsource='extras/skill'\ntarget='~/selected'\n{filter}"
             ),

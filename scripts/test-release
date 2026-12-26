@@ -10,7 +10,7 @@ cp install.sh Cargo.toml "$tmp/"
 cd "$tmp"
 
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
-export GITHUB_REPOSITORY=example/outpost GITHUB_EVENT_NAME=push GITHUB_REF="refs/tags/v$version"
+export GITHUB_REPOSITORY=example/fitz GITHUB_EVENT_NAME=push GITHUB_REF="refs/tags/v$version"
 export PATH="$PWD/bin:$PATH"
 cat > bin/gh <<'STUB'
 #!/bin/bash
@@ -21,7 +21,7 @@ chmod +x bin/gh
 checksum=(shasum -a 256)
 if command -v sha256sum >/dev/null; then checksum=(sha256sum); fi
 for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-    name=outpost-$version-$target.tar.gz
+    name=fitz-$version-$target.tar.gz
     (cd target/dist && echo "$target" > "$name" && "${checksum[@]}" "$name" > "$name.sha256")
 done
 
