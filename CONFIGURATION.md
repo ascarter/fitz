@@ -1,0 +1,241 @@
+# Configuring Fitz
+
+Start with a single `config.toml` or organize your declarations by topic.
+The [example configuration](examples/) uses a shared package list and
+separate files for desktop applications and editor settings.
+
+## Configuration discovery
+
+The first configured location wins. An unreadable or missing file at
+that location is an error.
+
+1. `--config PATH`
+2. `FITZ_CONFIG` pointing to a file
+3. `$FITZ_CONFIG_DIR/config.toml`
+4. `$XDG_CONFIG_HOME/fitz/config.toml`, normally `~/.config/fitz/config.toml`
+
+Relative paths resolve from the current directory. Set `FITZ_CONFIG` or
+`FITZ_CONFIG_DIR` to an absolute path to use the same configuration everywhere.
+
+### Split a manifest
+
+With `config.toml` as the entry point, Fitz also loads adjacent
+`conf.d/*.toml` files in lexical order after the main file. The directory
+is optional. Both the main file and these fragments resolve includes and
+file sources from the directory containing `config.toml`. Other included
+files resolve paths from their own directory. A differently named entry
+point loads only its explicit includes.
+
+An `include` list belongs at the top level, before any table headers.
+Any TOML file can serve as an entry point.
+
+```toml
+include = ["common.toml", "optional/*.toml"]
+
+[brew.casks]
+ghostty = "latest"
+```
+
+Explicit includes are depth-first in list order. One `*` in the final
+filename component matches files in lexical order, excluding hidden names
+unless the pattern starts with a dot. A glob can match zero files. Missing
+directories, missing literal files, cycles and nesting beyond 64 files
+are errors. Repeated files are read once. Identical applicable declarations
+coalesce and conflicts report their origins. There is no override order.
+
+## Package declarations
+
+The shared `[packages]` table uses Homebrew formulae on macOS and DNF on
+Fedora. The key is the default native package name. `"latest"` requests
+the current native package when installing. During `apply`, any installed
+version satisfies the declaration. Native managers resolve dependencies.
+
+```toml
+[packages]
+fzf = "latest"
+fd = [
+    { manager = "brew" },
+    { manager = "dnf", name = "fd-find" },
+]
+
+[brew.packages]
+"postgresql@17" = "latest"
+
+[brew.casks]
+ghostty = "latest"
+
+[dnf.packages]
+"@development-tools" = "latest"
+vendor-cli = { arch = "x86_64" }
+vendor-app = [
+    { arch = "x86_64", url = "https://example.org/app.x86_64.rpm" },
+    { arch = "aarch64", url = "https://example.org/app.aarch64.rpm" },
+]
+```
+
+A table can set `manager`, `name`, `arch` and `version`. An empty table
+has the same effect as `"latest"`. Manager sections supply the manager
+implicitly. `cask = true` selects a Homebrew cask. Arrays describe
+alternatives for a single logical package. The host may match zero
+or one alternative. Overlapping alternatives are errors. On Fedora,
+both DNF and Flatpak are applicable.
+
+### Homebrew
+
+Use unqualified formula and cask names. Add a tap by its native name,
+optionally specifying a custom HTTPS origin. Checking an explicit tap
+origin uses Git to read that tap's local configuration.
+
+```toml
+[brew.packages]
+fzf = "latest"
+
+[brew.casks]
+ghostty = "latest"
+
+[brew.sources]
+"owner/tap" = {}
+```
+
+### DNF and Flatpak sources
+
+```toml
+[dnf.sources]
+editor = { copr = "owner/project" }
+vendor = { url = "https://example.org/vendor.repo", expected_url = "https://example.org/repo/$basearch" }
+
+[dnf.packages]
+flatpak = "latest"
+
+[flatpak.sources]
+flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
+
+[flatpak.packages]
+"org.signal.Signal" = { remote = "flathub" }
+```
+
+For DNF descriptors the key must match the repository ID. For Flatpak
+the key names the user remote. `url` locates the HTTPS descriptor.
+Optional `expected_url` additionally checks the effective repository URL.
+DNF expands `$basearch` in that expectation. Without it, inspection checks
+the named source's HTTPS and verification settings but cannot confirm
+the intended endpoint. Review publishers, keys and source URLs before
+enrollment. Added sources can affect future native transactions.
+
+Use `"@group-id"` for DNF groups. A DNF package with a direct HTTPS
+`url` uses a vendor RPM. Its name and architecture must match the request
+and host. Optional `sha256` checks the downloaded bytes. RPM signature
+verification is required even with a digest. External downloads require
+curl. Privileged DNF commands use sudo and retain native prompts.
+
+Flatpak operates in user scope. Each application names a declared remote.
+An existing Flatpak installation works independently of DNF. Declare the
+`flatpak` DNF package to install the executable if needed.
+
+## File declarations
+
+```toml
+[[files]]
+mode = "link-files"
+source = "config"
+target = "${XDG_CONFIG_HOME}"
+
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "~/Library/Fonts"
+os = "macos"
+
+[[files]]
+mode = "copy-flat"
+source = "fonts"
+target = "${XDG_DATA_HOME}/fonts"
+os = "linux"
+```
+
+| Mode | Source | Result |
+|---|---|---|
+| `link` | Regular file | Absolute symlink at the exact target |
+| `link-files` | Directory | One link per file preserving subdirectories |
+| `link-directory` | Directory | A single directory link exposing the entire tree |
+| `copy` | Regular file | New regular file at the exact target |
+| `copy-files` | Directory | One copy per file preserving subdirectories |
+| `copy-flat` | Directory | Copies by basename, rejecting collisions |
+
+Each file mode supports three optional filters. All specified filters must
+match. Omit a filter to accept any value. Unmatched rules skip source
+lookup and target checks.
+
+| Filter | Matches |
+|---|---|
+| `os` | `macos` or `linux` |
+| `distro` | Exact Linux distribution ID, such as `fedora` |
+| `arch` | `aarch64` or `x86_64` |
+
+Targets must start with `~/`, `${XDG_CONFIG_HOME}/`,
+`${XDG_DATA_HOME}/` or `${XDG_BIN_HOME}/`. Defaults are `~/.config`,
+`~/.local/share` and `~/.local/bin`. Use real paths for sources and target
+parents. Source and target overlap and nested targets are rejected.
+
+For `link-files`, `copy-files` and `copy-flat`, a bare prefix such as
+`${XDG_CONFIG_HOME}` or `~` is also valid. In the example above,
+`config/zsh/.zshrc` becomes a link at `~/.config/zsh/.zshrc` by default.
+The directory stays real and an unrelated local `zshrc.local` stays in place.
+
+Recursive modes include dotfiles, untracked files and Git-ignored files.
+They skip `.git`, `.hg`, `.svn`, `.DS_Store`, `Thumbs.db` and `._*`.
+They reject symlinks and special files. Choose source directories carefully.
+A whole-directory link exposes everything inside, including future additions.
+
+**Automatic adoption** replaces an independent, byte-identical regular file
+with a symlink when a file link is requested. Plan reports `adopt` first.
+The source controls future contents and permissions. A different regular
+file, hard link intended for adoption, broken link or unexpected symlink
+blocks deployment. Identical copies are satisfied. New copies are private,
+non-executable files. A reported saved original must be reviewed before retrying.
+
+## Commands
+
+| Command | Behavior | Exit 0 |
+|---|---|---|
+| `init` | Write a commented manifest | Created a new file |
+| `plan` | Inspect packages and file targets | No blockers, even if changes are pending |
+| `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |
+| `status` | Inspect and report drift | Requirements satisfied |
+| `update` | Synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
+
+Operational errors return 1. Invalid CLI syntax returns 2. Successful
+status and unchanged apply are quiet. Failures go to stderr.
+
+- `--verbose` includes satisfied items.
+- `--only files` or `--only packages` limits inspection and deployment.
+  Each scope is independent. Run an unrestricted plan before splitting work.
+- `plan --diff` shows unified text diffs for conflicts, which may expose private data.
+- `update --no-sync` skips Git synchronization. **Package upgrades still run.**
+
+### Updating a workstation
+
+Only `update` synchronizes configuration. A plain directory works without Git.
+If the entry point is inside a Git worktree, it must be tracked and the
+current branch must have a configured upstream. The worktree must be clean,
+including untracked files other than ignored files. Detached HEAD, ongoing
+Git operations, local-only commits, divergence and fetch failures stop the
+update. Fitz fetches the upstream and fast-forwards only, reporting the
+old and new revisions. It does not stash, merge divergent history, switch
+branches or synchronize other repositories referenced by includes.
+
+The new manifest is loaded immediately after synchronization. Git changes
+are already visible through existing links at that point. A later failure
+does not roll back Git, package transactions or earlier file operations.
+Review the error and run `plan` before retrying.
+
+**Upgrades affect every installed package managed by each selected manager**,
+including packages absent from the manifest. A manager participates when the
+resolved selection contains packages or sources for it.
+A file-only update still synchronizes Git and skips package managers.
+
+| Selected manager | Upgrade commands |
+|---|---|
+| Homebrew | `brew update` followed by `brew upgrade` |
+| DNF | `sudo dnf upgrade --refresh` |
+| Flatpak | `flatpak update --user` if available |
