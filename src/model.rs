@@ -49,6 +49,7 @@ pub struct Mapping {
     pub target: PathBuf,
     pub mode: Mode, // Link, LinkDirectory, Copy after expansion
     pub origin: String,
+    pub font: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

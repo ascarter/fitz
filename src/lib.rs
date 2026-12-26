@@ -4,6 +4,7 @@ mod config;
 mod dnf;
 mod files;
 mod flatpak;
+mod fonts;
 mod model;
 mod packages;
 mod process;
@@ -19,6 +20,7 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
 pub enum Scope {
     Files,
+    Fonts,
     Packages,
 }
 
@@ -106,6 +108,13 @@ pub fn run(
         return Ok(action != Action::Status || report.clean());
     }
 
+    let refresh_fonts = platform == Platform::Fedora
+        && deploy
+            .files
+            .iter()
+            .zip(&states)
+            .any(|(file, state)| file.font && *state != files::State::Correct);
+
     // No manager or file writer starts until the entire selection has passed.
     let execute = || -> Result<()> {
         // A manager upgrade is host-wide, even if the manifest requires only one package.
@@ -123,7 +132,12 @@ pub fn run(
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
         dnf::apply(&deploy.dnf).context("applying DNF packages")?;
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
-        files::apply(&deploy.files, &states).context("deploying files")
+        files::apply(&deploy.files, &states).context("deploying files")?;
+        if refresh_fonts {
+            process::run(std::process::Command::new("fc-cache").arg("-f"))
+                .context("fonts deployed, refresh the font cache manually with fc-cache -f")?;
+        }
+        Ok(())
     };
     execute().context(
         "deployment stopped. Completed changes remain in place. Rerun plan before retrying",

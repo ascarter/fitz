@@ -3,7 +3,7 @@
 *Make yourself at home.*
 
 Describe your workstation in TOML. Fitz installs packages with native
-package managers and links or copies your configuration files.
+package managers, deploys configuration files and installs font families from ZIP archives.
 
 ## Install
 

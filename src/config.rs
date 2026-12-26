@@ -21,6 +21,7 @@ pub struct Manifest {
     pub packages: Packages,
     pub sources: Sources,
     pub files: Vec<FileSpec>,
+    pub fonts: std::collections::BTreeMap<String, crate::fonts::Font>,
 }
 
 #[derive(Deserialize)]

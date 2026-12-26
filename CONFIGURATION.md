@@ -124,6 +124,33 @@ Flatpak operates in user scope. Each application names a declared remote.
 An existing Flatpak installation works independently of DNF. Declare the
 `flatpak` DNF package to install the executable if needed.
 
+## Font declarations
+
+Declare one ZIP per family. Family names identify declarations. Fitz installs
+every supported face in the selected archive, including nested directories.
+
+```toml
+[fonts]
+Lilex = { source = "fonts/Lilex.zip" }
+# For a remote archive replace the placeholder with its verified SHA-256.
+# Example = { source = "https://example.org/Example.zip", sha256 = "<64 hex digits>" }
+```
+
+Local paths follow the file source rules. Remote sources require HTTPS,
+curl and a pinned SHA-256. The digest is optional for local archives.
+Commands inspecting fonts download remote archives into temporary storage
+each time, including plan and status. Use local archives for offline checks.
+
+Fitz stages nonempty TTF, OTF, TTC and OTC files by extension (up to 512 MiB
+per family). Review the source and the included faces before deployment.
+Only basenames are installed. Duplicate targets, conflicting local files
+and symlinks block deployment. Existing identical copies are left alone.
+Removing a family does not delete installed fonts.
+
+macOS uses `~/Library/Fonts`. Fedora uses `${XDG_DATA_HOME}/fonts` and
+runs `fc-cache -f` once after installing any fonts. If that command fails,
+the copies remain installed. Repair fontconfig and run `fc-cache -f` manually.
+
 ## File declarations
 
 ```toml
@@ -131,18 +158,6 @@ An existing Flatpak installation works independently of DNF. Declare the
 mode = "link-files"
 source = "config"
 target = "${XDG_CONFIG_HOME}"
-
-[[files]]
-mode = "copy-flat"
-source = "fonts"
-target = "~/Library/Fonts"
-os = "macos"
-
-[[files]]
-mode = "copy-flat"
-source = "fonts"
-target = "${XDG_DATA_HOME}/fonts"
-os = "linux"
 ```
 
 | Mode | Source | Result |
@@ -191,7 +206,7 @@ non-executable files. A reported saved original must be reviewed before retrying
 | Command | Behavior | Exit 0 |
 |---|---|---|
 | `init` | Write a commented manifest | Created a new file |
-| `plan` | Inspect packages and file targets | No blockers, even if changes are pending |
+| `plan` | Inspect packages, files and fonts | No blockers, even if changes are pending |
 | `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |
 | `status` | Inspect and report drift | Requirements satisfied |
 | `update` | Synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
@@ -200,7 +215,7 @@ Operational errors return 1. Invalid CLI syntax returns 2. Successful
 status and unchanged apply are quiet. Failures go to stderr.
 
 - `--verbose` includes satisfied items.
-- `--only files` or `--only packages` limits inspection and deployment.
+- `--only files`, `--only fonts` or `--only packages` limits inspection and deployment.
   Each scope is independent. Run an unrestricted plan before splitting work.
 - `plan --diff` shows unified text diffs for conflicts, which may expose private data.
 - `update --no-sync` skips Git synchronization. **Package upgrades still run.**

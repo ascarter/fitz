@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 pub struct Deployment {
     pub files: Vec<Mapping>,
+    _fonts: crate::fonts::Fonts,
     pub brew: Brew,
     pub dnf: Dnf,
     pub flatpak: Flatpaks,
@@ -84,6 +85,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         .parent()
         .context("missing configuration directory")?
         .to_owned();
+    let mut fonts = crate::fonts::Fonts::default();
     let mut packages = Resolver::default();
     let mut files = Vec::new();
     for config::Loaded {
@@ -93,12 +95,19 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
     } in config::load(entry)?
     {
         protected.push(origin.clone());
-        if only != Some(Scope::Files) {
+        if matches!(only, None | Some(Scope::Packages)) {
             packages
                 .add(platform, &origin, manifest.packages, manifest.sources)
                 .with_context(|| format!("packages in {}", origin.display()))?;
         }
-        if only != Some(Scope::Packages) {
+        if matches!(only, None | Some(Scope::Fonts)) {
+            for (family, spec) in manifest.fonts {
+                fonts
+                    .add(family, &base, spec)
+                    .with_context(|| format!("fonts in {}", origin.display()))?;
+            }
+        }
+        if matches!(only, None | Some(Scope::Files)) {
             for (index, spec) in manifest.files.iter().enumerate() {
                 let location = origin.strip_prefix(&root).unwrap_or(&origin);
                 let label = format!("{} files[{}]", location.display(), index + 1);
@@ -113,8 +122,10 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
     // Preserve declaration order while coalescing exact duplicates in large trees.
     let mut seen = BTreeSet::new();
     files.retain(|m| seen.insert((m.target.clone(), m.source.clone(), m.mode)));
+    fonts.resolve(&home, platform, &mut files, &mut protected)?;
     check_destinations(&files, platform, &protected)?;
     Ok(Deployment {
+        _fonts: fonts,
         files,
         brew: packages.brew,
         dnf: packages.dnf,
@@ -140,6 +151,7 @@ fn expand(
             target,
             mode,
             origin: label.to_string(),
+            font: false,
         });
     };
     match spec.mode {

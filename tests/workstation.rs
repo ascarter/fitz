@@ -877,8 +877,19 @@ fn root_targets_reject_single_files_and_manifest_overlap() {
     assert!(h.simulated("mac", "apply", 1).1.contains("overlaps input"));
 }
 
+fn archive(h: &Home, name: &str, entries: &[(&str, &str)]) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(fs::File::create(h.repo.join(name)).unwrap());
+    for (file, contents) in entries {
+        zip.start_file(*file, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(contents.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
 #[test]
-fn font_destinations_follow_os_and_preserve_flat_copies() {
+fn font_families_deploy_once_and_refresh_only_on_fedora() {
     for (host, selected, skipped) in [
         ("mac", "Library/Fonts", ".local/share/fonts"),
         ("fedora", ".local/share/fonts", "Library/Fonts"),
@@ -886,27 +897,122 @@ fn font_destinations_follow_os_and_preserve_flat_copies() {
         let h = Home::new();
         h.put(
             "dot files/fitz.toml",
-            r#"
-[[files]]
-mode = "copy-flat"
-source = "fonts"
-target = "~/Library/Fonts"
-os = "macos"
-
-[[files]]
-mode = "copy-flat"
-source = "fonts"
-target = "${XDG_DATA_HOME}/fonts"
-os = "linux"
-"#,
+            "[fonts]\nA={source='a.zip'}\nB={source='b.zip'}",
         );
+        archive(
+            &h,
+            "a.zip",
+            &[("Nested/My Font.otf", "font"), ("README", "skip")],
+        );
+        archive(&h, "b.zip", &[("B.TTF", "bold")]);
+        h.stub("fc-cache", r#"echo "$*" >> "$HOME/events""#);
+        let plan = h.simulated(host, "plan", 0).0;
+        assert_eq!(plan.matches("font     ").count(), 2, "{plan}");
+        assert!(!plan.contains("README"));
+        h.simulated(host, "status", 1);
+        assert_eq!(h.read("events"), "");
         h.simulated(host, "apply", 0);
-        let font = h.root.join(selected).join("My Font.otf");
-        assert_eq!(fs::read_to_string(&font).unwrap(), "font");
-        assert!(!font.is_symlink());
+        let folder = h.root.join(selected);
+        assert_eq!(
+            fs::read_to_string(folder.join("My Font.otf")).unwrap(),
+            "font"
+        );
+        assert_eq!(fs::read_to_string(folder.join("B.TTF")).unwrap(), "bold");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         assert!(!h.root.join(skipped).exists());
         h.simulated(host, "status", 0);
-        assert!(!h.simulated(host, "apply", 0).0.contains("copy "));
+        assert!(!h.simulated(host, "apply", 0).0.contains("font     "));
+        assert_eq!(h.read("events"), if host == "fedora" { "-f\n" } else { "" });
+        if host == "fedora" {
+            archive(&h, "b.zip", &[("B.TTF", "bold"), ("C.ttf", "other")]);
+            h.stub("fc-cache", "exit 3");
+            assert!(h.simulated(host, "no-sync", 1).1.contains("fc-cache -f"));
+        }
+    }
+}
+
+#[test]
+fn duplicate_zip_member_names_block_font_deployment() {
+    let h = Home::new();
+    h.put("dot files/fitz.toml", "[fonts]\nDemo={source='a.zip'}");
+    archive(&h, "a.zip", &[("A.ttf", "first"), ("B.ttf", "second")]);
+
+    // ZipWriter rejects duplicates. Rename both the local and central headers.
+    let path = h.repo.join("a.zip");
+    let mut bytes = fs::read(&path).unwrap();
+    let offsets: Vec<_> = bytes
+        .windows(5)
+        .enumerate()
+        .filter_map(|(i, name)| (name == b"B.ttf").then_some(i))
+        .collect();
+    assert_eq!(offsets.len(), 2);
+    for offset in offsets {
+        bytes[offset] = b'A';
+    }
+    fs::write(path, bytes).unwrap();
+
+    let error = h.simulated("mac", "apply", 1).1;
+    assert!(error.contains("duplicate file names"), "{error}");
+    assert!(!h.root.join("Library/Fonts").exists());
+}
+
+#[test]
+fn font_preflight_is_isolated_and_preserves_existing_files() {
+    let h = Home::new();
+    h.put("dot files/fitz.toml", "[fonts]\nDemo={source='a.zip'}\n[[files]]\nmode='copy'\nsource='extras/skill'\ntarget='~/.local/share/fonts/ordinary'");
+    h.cli(&["plan", "--only", "files"], 0);
+    h.cli(&["plan", "--only", "packages"], 0);
+    h.cli(&["plan", "--only", "fonts"], 1);
+    for entries in [
+        vec![("../outside.ttf", "bad")],
+        vec![("notes", "text")],
+        vec![("a/X.ttf", "a"), ("b/X.ttf", "b")],
+    ] {
+        archive(&h, "a.zip", &entries);
+        h.simulated("fedora", "apply", 1);
+        assert!(!h.root.join(".local").exists());
+    }
+    archive(&h, "a.zip", &[("A.ttf", "a"), ("B.ttf", "b")]);
+    h.put(".local/share/fonts/B.ttf", "local");
+    assert!(
+        h.simulated("fedora", "apply", 1)
+            .1
+            .contains("different contents")
+    );
+    assert_eq!(h.read(".local/share/fonts/B.ttf"), "local");
+    assert!(!h.root.join(".local/share/fonts/A.ttf").exists());
+    h.put(".local/share/fonts/A.ttf", "a");
+    h.put(".local/share/fonts/B.ttf", "b");
+    h.simulated("fedora", "apply", 0);
+    assert_eq!(h.read(".local/share/fonts/ordinary"), "text");
+}
+
+#[test]
+fn remote_fonts_require_pinned_https() {
+    use sha2::{Digest, Sha256};
+    let h = Home::new();
+    archive(&h, "a.zip", &[("A.ttf", "font")]);
+    let pin = format!(
+        "{:x}",
+        Sha256::digest(fs::read(h.repo.join("a.zip")).unwrap())
+    );
+    h.stub(
+        "curl",
+        r#"test "$7" = https://example.org/a.zip
+test "$8" = -o
+/bin/cp "$HOME/dot files/a.zip" "$9""#,
+    );
+    for (scheme, hash, code) in [
+        ("http", pin.clone(), 1),
+        ("https", "0".repeat(64), 1),
+        ("https", pin, 0),
+    ] {
+        h.put(
+            "dot files/fitz.toml",
+            &format!("[fonts.Demo]\nsource='{scheme}://example.org/a.zip'\nsha256='{hash}'"),
+        );
+        h.simulated("mac", "apply", code);
+        assert_eq!(h.root.join("Library/Fonts/A.ttf").exists(), code == 0);
     }
 }
 

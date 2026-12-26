@@ -55,7 +55,7 @@ fn equal(mut a: File, mut b: File) -> Result<bool> {
 }
 
 fn conflict(m: &Mapping, diff: bool) -> Result<State> {
-    if diff {
+    if diff && !m.font {
         let out = Command::new("diff")
             .arg("-u")
             .arg(&m.target)
@@ -121,12 +121,16 @@ pub fn inspect(files: &[Mapping], diff: bool) -> (Report, Vec<State>) {
         None => p.display().to_string(),
     };
     for m in files {
-        let item = format!(
-            "{} ← {} ({})",
-            display(&m.target),
-            display(&m.source),
-            m.origin
-        );
+        let item = if m.font {
+            format!("{} ← {}", display(&m.target), m.origin)
+        } else {
+            format!(
+                "{} ← {} ({})",
+                display(&m.target),
+                display(&m.source),
+                m.origin
+            )
+        };
         let check = state(m, diff);
         if let Ok(s) = &check {
             states.push(*s)
@@ -135,7 +139,13 @@ pub fn inspect(files: &[Mapping], diff: bool) -> (Report, Vec<State>) {
             Ok(State::Correct) => report.satisfied.push(item),
             Ok(State::Missing) => report.changes.push(format!(
                 "{:8} {item}",
-                if m.mode == Mode::Copy { "copy" } else { "link" }
+                if m.font {
+                    "font"
+                } else if m.mode == Mode::Copy {
+                    "copy"
+                } else {
+                    "link"
+                }
             )),
             Ok(State::Adopt(..)) => report.changes.push(format!("adopt    {item}")),
             Err(e) => report.blockers.push(format!("{item}: {e:#}")),
@@ -292,6 +302,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         let m = Mapping {
+            font: false,
             source: root.join("source"),
             target: root.join("dst/file"),
             origin: "fixture".into(),
