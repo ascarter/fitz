@@ -61,7 +61,7 @@ pub fn xdg(home: &Path, key: &str, fallback: &str) -> Result<PathBuf> {
 
 pub fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
     let path = match explicit.map(Path::to_owned).or_else(|| {
-        env::var_os("MAKEITSO_CONFIG")
+        env::var_os("OUTPOST_CONFIG")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
     }) {
@@ -70,9 +70,9 @@ pub fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
             std::path::absolute(path)?
         }
         None => {
-            let dir = match env::var_os("MAKEITSO_CONFIG_DIR").filter(|s| !s.is_empty()) {
+            let dir = match env::var_os("OUTPOST_CONFIG_DIR").filter(|s| !s.is_empty()) {
                 Some(dir) => std::path::absolute(dir)?,
-                None => xdg(&home()?, "XDG_CONFIG_HOME", ".config")?.join("makeitso"),
+                None => xdg(&home()?, "XDG_CONFIG_HOME", ".config")?.join("outpost"),
             };
             dir.join("config.toml")
         }
@@ -90,7 +90,7 @@ pub fn init(explicit: Option<&Path>) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(
-        br#"# Preview with makeitso plan, then deploy with makeitso apply.
+        br#"# Preview with outpost plan, then deploy with outpost apply.
 # config.toml also loads conf.d/*.toml. Both use this directory for paths.
 # Optional extra files can be included before the first table.
 # include = ["extra.toml"]
@@ -115,14 +115,14 @@ pub fn entry(path: &Path) -> Result<PathBuf> {
         .canonicalize()
         .with_context(|| {
             format!(
-                "locating {} (use makeitso init to create it)",
+                "locating {} (use outpost init to create it)",
                 path.display()
             )
         })?;
     let file = parent.join(path.file_name().context("missing manifest filename")?);
     ensure!(
         file.is_file() && !file.is_symlink(),
-        "expected a regular configuration file at {} (use makeitso init to create it)",
+        "expected a regular configuration file at {} (use outpost init to create it)",
         file.display()
     );
     Ok(file)

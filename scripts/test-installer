@@ -1,26 +1,28 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+version=$("${CARGO_TARGET_DIR:-target}/release/outpost" --version)
+case "$version" in "outpost "*) version=${version#outpost } ;; *) exit 1 ;; esac
+target=$(rustc -vV | sed -n 's/^host: //p')
+file=target/dist/outpost-$version-$target.tar.gz
+tar -xOzf "$file" LICENSE | cmp - LICENSE
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
-unset MAKEITSO_CONFIG MAKEITSO_CONFIG_DIR XDG_CONFIG_HOME XDG_BIN_HOME XDG_DATA_HOME
+unset OUTPOST_CONFIG OUTPOST_CONFIG_DIR XDG_CONFIG_HOME XDG_BIN_HOME XDG_DATA_HOME
 export HOME="$temp/home"
 mkdir "$HOME"
 check() { sh ./install.sh --archive "$file" --sha256 "$1"; }
-set -- target/dist/makeitso-*.tar.gz
-[ "$#" -eq 1 ] || exit 1
-file=$1
 read -r hash filename <"$file.sha256"
 [ "${file##*/}" = "$filename" ]
 if check invalid 2>/dev/null; then exit 1; fi
-dest=$HOME/.local/bin/makeitso
+dest=$HOME/.local/bin/outpost
 [ ! -e "$dest" ]
 check "$hash"
 check "$hash"
 "$dest" --version
 # The archive alone must work on a host without Cargo or Git on PATH.
 PATH=/nonexistent "$dest" init
-test -s "$HOME/.config/makeitso/config.toml"
+test -s "$HOME/.config/outpost/config.toml"
 if PATH=/nonexistent "$dest" init 2>/dev/null; then exit 1; fi
 for command in plan apply status update; do
     PATH=/nonexistent "$dest" "$command" --help >/dev/null
@@ -39,4 +41,21 @@ if command -v sha256sum >/dev/null; then old=$(sha256sum <"$dest"); else old=$(s
 sh ./install.sh --archive "$file" --sha256 "$hash" --replace-sha256 "${old%% *}"
 cmp "$dest" "$temp/original"
 test ! -e "$HOME/.zshenv"
+# Exercise the default GitHub download path without network access.
+mkdir "$temp/stub" "$temp/download"
+cat >"$temp/stub/curl" <<'SH'
+#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ] && [ "$1" != -fsSL ]; do shift; done
+[ "$#" -eq 4 ] && [ "$3" = -o ] || exit 1
+case "$2" in
+    "$RELEASE_URL") cp "$ARCHIVE" "$4" ;;
+    "$RELEASE_URL.sha256") cp "$ARCHIVE.sha256" "$4" ;;
+    *) echo "Unexpected release URL $2" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$temp/stub/curl"
+RELEASE_URL="https://github.com/ascarter/outpost/releases/download/v$version/$filename" \
+    ARCHIVE="$file" HOME="$temp/download" PATH="$temp/stub:$PATH" sh ./install.sh
+cmp "$dest" "$temp/download/.local/bin/outpost"
 echo 'Installer tests passed'

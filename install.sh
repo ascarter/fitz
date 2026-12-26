@@ -1,7 +1,7 @@
 #!/bin/sh
-# Install only the makeitso executable. No shell or host configuration changes.
+# Install only the outpost executable. No shell or host configuration changes.
 set -eu
-fail() { echo "makeitso: $*" >&2; exit 1; }
+fail() { echo "outpost: $*" >&2; exit 1; }
 usage() {
     echo 'Usage: sh install.sh [--version X.Y.Z] [--sha256 HASH] [--archive PATH] [--replace-sha256 OLD_BINARY_HASH]'
 }
@@ -39,21 +39,21 @@ main() {
     case ${HOME:-} in /*) ;; *) fail 'Expected absolute HOME' ;; esac
     umask 077
     bin=$HOME/.local/bin
-    dest=$bin/makeitso
+    dest=$bin/outpost
     for dir in "$HOME" "$HOME/.local" "$bin"; do
         [ ! -L "$dir" ] || fail "Unexpected symlink: $dir"
     done
     [ ! -L "$dest" ] || fail "Refusing to replace a symlink: $dest"
     mkdir -p "$bin"
-    work=$(mktemp -d "$bin/.makeitso-install.XXXXXXXX")
+    work=$(mktemp -d "$bin/.outpost-install.XXXXXXXX")
     trap 'rm -rf "$work"' EXIT
     trap 'exit 1' HUP INT TERM
-    name=makeitso-$version-$target.tar.gz
+    name=outpost-$version-$target.tar.gz
     if [ -n "$archive" ]; then
         [ -n "$expected" ] || fail 'Local archives require --sha256'
         cat <"$archive" >"$work/archive"
     else
-        url=https://github.com/ascarter/makeitso/releases/download/v$version/$name
+        url=https://github.com/ascarter/outpost/releases/download/v$version/$name
         fetch "$url" "$work/archive"
         if [ -z "$expected" ]; then
             fetch "$url.sha256" "$work/checksum"
@@ -63,20 +63,20 @@ main() {
     fi
     [ "$(hash_file "$work/archive")" = "$expected" ] || fail 'Archive checksum mismatch'
     entries=$(tar -tzf "$work/archive")
-    [ "$entries" = "$(printf 'makeitso\nLICENSE')" ] || fail 'Unexpected archive contents'
-    tar -xOzf "$work/archive" makeitso >"$work/makeitso"
-    chmod 755 "$work/makeitso"
-    [ "$("$work/makeitso" --version)" = "makeitso $version" ] || fail 'Unexpected binary version'
+    [ "$entries" = "$(printf 'outpost\nLICENSE')" ] || fail 'Unexpected archive contents'
+    tar -xOzf "$work/archive" outpost >"$work/outpost"
+    chmod 755 "$work/outpost"
+    [ "$("$work/outpost" --version)" = "outpost $version" ] || fail 'Unexpected binary version'
     if [ -e "$dest" ] || [ -L "$dest" ]; then
         [ -f "$dest" ] && [ ! -L "$dest" ] || fail "Unexpected destination: $dest"
-        if cmp -s "$dest" "$work/makeitso" && [ -x "$dest" ]; then exit 0; fi
+        if cmp -s "$dest" "$work/outpost" && [ -x "$dest" ]; then exit 0; fi
         [ -n "$replace" ] && [ "$(hash_file "$dest")" = "$replace" ] ||
             fail 'Destination exists. Use --replace-sha256 with the current standalone binary digest to replace it.'
-        mv -f "$work/makeitso" "$dest"
+        mv -f "$work/outpost" "$dest"
     else
-        ln "$work/makeitso" "$dest"
+        ln "$work/outpost" "$dest"
     fi
     echo "Installed $dest"
-    case ":$PATH:" in *":$bin:"*) ;; *) echo "Add $bin to PATH to use makeitso." ;; esac
+    case ":$PATH:" in *":$bin:"*) ;; *) echo "Add $bin to PATH to use outpost." ;; esac
 }
 main "$@"

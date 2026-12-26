@@ -1,11 +1,11 @@
 //! Exercise native commands on an isolated PATH. Each deployment runs in
 //! a child process so parallel Rust tests never share HOME or change PATH.
-use makeitso::{Action, Platform};
+use outpost_cli::{Action, Platform};
 use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 #[test]
 fn provider_child() {
-    let Ok(mode) = env::var("MAKEITSO_TEST_PROVIDER") else {
+    let Ok(mode) = env::var("OUTPOST_TEST_PROVIDER") else {
         return;
     };
     let (platform, operation) = mode.split_once('/').unwrap();
@@ -20,7 +20,7 @@ fn provider_child() {
         "update" => Action::Update { no_sync: true },
         _ => unreachable!(),
     };
-    match makeitso::run(platform, None, None, action, false) {
+    match outpost_cli::run(platform, None, None, action, false) {
         Ok(true) => (),
         Ok(false) => std::process::exit(1),
         Err(e) => {
@@ -39,7 +39,7 @@ impl Sandbox {
     fn new(manifest: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        fs::write(home.join("makeitso.toml"), manifest).unwrap();
+        fs::write(home.join("outpost.toml"), manifest).unwrap();
         fs::create_dir(home.join("bin")).unwrap();
         fs::write(home.join("events"), "").unwrap();
         Self { _tmp: tmp, home }
@@ -57,8 +57,8 @@ impl Sandbox {
             .args(["--exact", "provider_child", "--nocapture"])
             .env_clear()
             .env("HOME", &self.home)
-            .env("MAKEITSO_CONFIG", self.home.join("makeitso.toml"))
-            .env("MAKEITSO_TEST_PROVIDER", mode)
+            .env("OUTPOST_CONFIG", self.home.join("outpost.toml"))
+            .env("OUTPOST_TEST_PROVIDER", mode)
             .env("PATH", self.home.join("bin"))
             .current_dir(&self.home)
             .output()

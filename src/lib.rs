@@ -130,7 +130,7 @@ pub fn run(
     )?;
     let (verified, _) = inspect(&deploy, false);
     if !verified.clean() {
-        eprintln!("makeitso: verification failed");
+        eprintln!("outpost: verification failed");
         show(&verified, false, true);
     }
     Ok(verified.clean())

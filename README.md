@@ -1,15 +1,15 @@
-# makeitso
+# Outpost
 
-*Make it so.*
+*Make yourself at home.*
 
 Describe a workstation in TOML. Preview changes, install missing packages
 with native managers, and link or copy configuration files. The deployed
-workstation runs independently of makeitso. No daemon, shims or shell
+workstation runs independently of Outpost. No daemon, shims or shell
 activation are required.
 
 This is a development build for Apple Silicon macOS and conventional
 DNF5 Fedora. Fedora Atomic is unsupported. Supply the native package
-managers you need and run makeitso as a regular user. Review manifests,
+managers you need and run `outpost` as a regular user. Review manifests,
 included files and third-party sources before using them.
 
 ## Try it in a temporary home
@@ -26,11 +26,25 @@ It previews one link and one copy, applies both, verifies them and checks that
 a second apply is quiet. The preview and deployment show the same destinations.
 The demo removes the temporary home on exit. It uses no Git or package commands.
 
+## Install from source
+
+The Cargo package is `outpost-cli` and the executable is `outpost`.
+The `outpost` package on crates.io belongs to another project. If you
+already have an `outpost` command, check its location with
+`command -v outpost` before installing.
+
+Run these commands from a checkout of `ascarter/outpost`.
+
+```sh
+cargo install --locked --path .
+outpost --version
+```
+
 ## Configure a workstation
 
-Use `target/release/makeitso` until the binary is on PATH. Run
-`makeitso init` for an optional, commented starter file. It refuses to
-overwrite a file. You can also create `~/.config/makeitso/config.toml`
+Use `target/release/outpost` until the binary is on PATH. Run
+`outpost init` for an optional, commented starter file. It refuses to
+overwrite a file. You can also create `~/.config/outpost/config.toml`
 yourself. No checkout, registration or separate host settings are required.
 
 ```toml
@@ -40,18 +54,18 @@ ripgrep = "latest"
 ```
 
 ```sh
-makeitso plan
-makeitso apply
-makeitso status --verbose
+outpost plan
+outpost apply
+outpost status --verbose
 ```
 
 The first configured location wins. An unreadable or missing file at
 that location is an error.
 
 1. `--config PATH`
-2. `MAKEITSO_CONFIG` pointing to a file
-3. `$MAKEITSO_CONFIG_DIR/config.toml`
-4. `$XDG_CONFIG_HOME/makeitso/config.toml`, normally `~/.config/makeitso/config.toml`
+2. `OUTPOST_CONFIG` pointing to a file
+3. `$OUTPOST_CONFIG_DIR/config.toml`
+4. `$XDG_CONFIG_HOME/outpost/config.toml`, normally `~/.config/outpost/config.toml`
 
 Explicit relative entry points resolve from the current directory. There is
 no automatic search up the directory tree. Set an absolute environment
@@ -59,7 +73,7 @@ variable to use the same entry point from every directory.
 
 ### Split a manifest
 
-With `config.toml` as the entry point, makeitso also loads adjacent
+With `config.toml` as the entry point, Outpost also loads adjacent
 `conf.d/*.toml` files in lexical order after the main file. The directory
 is optional. Both the main file and these fragments resolve includes and
 file sources from the directory containing `config.toml`. Other included
@@ -116,7 +130,7 @@ If the entry point is inside a Git worktree, it must be tracked and the
 current branch must have a configured upstream. The worktree must be clean,
 including untracked files other than ignored files. Detached HEAD, ongoing
 Git operations, local-only commits, divergence and fetch failures stop the
-update. Makeitso fetches the upstream and fast-forwards only, reporting the
+update. Outpost fetches the upstream and fast-forwards only, reporting the
 old and new revisions. It does not stash, merge divergent history, switch
 branches or synchronize other repositories referenced by includes.
 
@@ -136,7 +150,7 @@ A file-only update still synchronizes Git and skips package managers.
 | DNF | `sudo dnf upgrade --refresh` |
 | Flatpak | `flatpak update --user` if available |
 
-Use `apply` for provisioning without a general upgrade. Makeitso has no
+Use `apply` for provisioning without a general upgrade. Outpost has no
 self-update or automatic pruning.
 
 ## Package declarations
@@ -319,8 +333,21 @@ upgrades require separate disposable-machine testing.
 For a local release archive, use `sh install.sh --archive PATH --sha256 HASH`.
 For a published version, use `sh install.sh --version X.Y.Z` with an optional
 independently verified `--sha256`. The installer places the executable in
-`~/.local/bin/makeitso` without modifying shell startup files. To replace
+`~/.local/bin/outpost` without modifying shell startup files. To replace
 a standalone installation supply `--replace-sha256` with its current digest.
-CI retains build artifacts and does not publish a release.
+
+## Preparing a GitHub release
+
+Keep the version in `Cargo.toml`, `Cargo.lock` and the installer default
+in sync. Run the checks above, then tag the tested commit `vX.Y.Z`.
+The check workflow retains build artifacts for each platform. Publication
+is manual. For a release on `ascarter/outpost`, attach the following files
+from the successful tag build, unpacking the Actions artifact wrappers first.
+
+- `outpost-X.Y.Z-aarch64-apple-darwin.tar.gz` and its `.sha256` file
+- `outpost-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` and its `.sha256` file
+
+Each archive contains `outpost` and the MIT license. The installer expects
+the tag and asset names above.
 
 [MIT license](LICENSE)

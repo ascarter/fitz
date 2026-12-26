@@ -173,7 +173,7 @@ impl<'a> Stage<'a> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let name = format!(
-                ".makeitso-{}-{}",
+                ".outpost-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );

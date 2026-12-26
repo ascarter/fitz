@@ -25,6 +25,8 @@ jobs:
         run: scripts/test-fedora
       - uses: actions/upload-artifact@v4
         with:
-          name: makeitso-${{ matrix.os }}
-          path: target/dist/*
+          name: outpost-${{ matrix.os }}
+          path: |
+            target/dist/outpost-*.tar.gz
+            target/dist/outpost-*.tar.gz.sha256
           if-no-files-found: error

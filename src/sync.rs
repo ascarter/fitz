@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn plain_directory_needs_no_repository() {
         let tmp = tempfile::tempdir().unwrap();
-        let config = tmp.path().canonicalize().unwrap().join("makeitso.toml");
+        let config = tmp.path().canonicalize().unwrap().join("outpost.toml");
         fs::write(&config, "").unwrap();
         sync(&config).unwrap();
     }

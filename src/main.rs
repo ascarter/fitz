@@ -1,12 +1,12 @@
 use clap::{Args, Parser, Subcommand};
-use makeitso::{Action, Platform, Scope, run};
+use outpost_cli::{Action, Platform, Scope, run};
 use std::{path::PathBuf, process::ExitCode};
 
-/// Make it so. Provision a workstation from a TOML manifest.
+/// Provision a workstation from a TOML manifest.
 #[derive(Parser)]
-#[command(version, arg_required_else_help = true)]
+#[command(name = "outpost", version, arg_required_else_help = true)]
 struct Cli {
-    /// Manifest (overrides MAKEITSO_CONFIG, then MAKEITSO_CONFIG_DIR/config.toml, then $XDG_CONFIG_HOME/makeitso/config.toml)
+    /// Manifest (overrides OUTPOST_CONFIG, then OUTPOST_CONFIG_DIR/config.toml, then $XDG_CONFIG_HOME/outpost/config.toml)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("makeitso: {error:#}");
+            eprintln!("outpost: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
 fn execute(cli: Cli) -> anyhow::Result<bool> {
     let (action, selection) = match cli.command {
         Commands::Init => {
-            makeitso::init(cli.config.as_deref())?;
+            outpost_cli::init(cli.config.as_deref())?;
             return Ok(true);
         }
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),

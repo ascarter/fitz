@@ -1,10 +1,15 @@
 [package]
-name = "makeitso"
+name = "outpost-cli"
+publish = false
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Declarative workstation provisioning for macOS and Fedora"
-repository = "https://github.com/ascarter/makeitso"
+repository = "https://github.com/ascarter/outpost"
+
+[[bin]]
+name = "outpost"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
