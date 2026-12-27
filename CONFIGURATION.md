@@ -261,7 +261,8 @@ non-executable files. A reported saved original must be reviewed before retrying
 | `plan` | Inspect packages, installers, files and fonts | No blockers, even if changes are pending |
 | `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |
 | `status` | Inspect and report drift | Requirements satisfied |
-| `update` | Synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
+| `self update` | Update the standalone executable only | Current or upgraded |
+| `update` | Update Fitz, synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
 
 Operational errors return 1. Invalid CLI syntax returns 2. Successful
 status and unchanged apply are quiet. Failures go to stderr.
@@ -270,9 +271,24 @@ status and unchanged apply are quiet. Failures go to stderr.
 - `--only installers`, `--only files`, `--only fonts` or `--only packages` limits inspection and deployment.
   Each scope is independent. Run an unrestricted plan before splitting work.
 - `plan --diff` shows unified text diffs for conflicts, which may expose private data.
-- `update --no-sync` skips Git synchronization. **Package upgrades still run.**
+- `update --no-self-update` skips the Fitz release check.
+- `update --no-sync` skips Git synchronization only. **Package upgrades still run.**
 
 ### Updating a workstation
+
+For a standalone installation, `fitz update` checks the latest stable GitHub
+release before reading the configuration, even with `--only`. A newer release
+is installed and the new binary resumes the original command once, skipping
+the second release check. If the check or installation fails, deployment
+stops. Retry or explicitly pass `--no-self-update` to use the current binary.
+A later deployment failure leaves the upgraded Fitz in place.
+
+`fitz self update` works without a valid configuration. It is quiet when
+the running version is current or newer. Both commands use the embedded
+installer to verify the archive checksum and binary version and atomically
+replace the standalone file. Only a single-link executable at
+`~/.local/bin/fitz` is eligible. Other installations skip automatic updates
+and reject explicit self-update. Use their original installation manager.
 
 Only `update` synchronizes configuration. A plain directory works without Git.
 If the entry point is inside a Git worktree, it must be tracked and the

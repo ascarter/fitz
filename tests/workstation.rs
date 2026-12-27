@@ -295,6 +295,7 @@ fn completion_does_not_load_the_manifest() {
         "--only",
         "fonts",
         "--no-sync",
+        "--no-self-update",
         "compdef _fitz fitz",
     ] {
         assert!(script.contains(item), "missing {item}");

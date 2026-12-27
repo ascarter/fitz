@@ -9,6 +9,7 @@ mod installers;
 mod model;
 mod packages;
 mod process;
+mod self_update;
 mod source;
 mod sync;
 
@@ -16,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use catalog::Deployment;
 pub use config::init;
 pub use model::Platform;
+pub use self_update::self_update;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]

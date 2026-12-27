@@ -19,7 +19,8 @@ publication after all three native builds pass.
    scripts/test-release
    ```
 
-   The installer test uses a temporary home and local downloads. The release
+   The installer test uses a temporary home and simulates downloads,
+   self-replacement and resumption of the original update command. The release
    rehearsal uses a stand-in for the GitHub CLI.
 4. Commit the changes, push to `main` and wait for the checks to pass.
    The macOS runner runs the demo. Both Linux runners run
@@ -30,11 +31,11 @@ publication after all three native builds pass.
 ## Publish
 
 From the tested commit, create and push the matching tag. For example,
-to publish version 0.3.0, run these commands.
+to publish version 0.3.1, run these commands.
 
 ```sh
-git tag -a v0.3.0 -m "Fitz v0.3.0"
-git push origin refs/tags/v0.3.0
+git tag -a v0.3.1 -m "Fitz v0.3.1"
+git push origin refs/tags/v0.3.1
 ```
 
 The workflow rebuilds the tag on Apple Silicon macOS, Linux AMD64 and

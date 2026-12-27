@@ -19,6 +19,18 @@ on your `PATH`.
 
 ### Upgrade a standalone installation
 
+Starting with 0.3.1, update the executable independently of your configuration.
+
+```sh
+fitz self update
+```
+
+`fitz update` also checks for a newer stable Fitz release before reading
+your configuration. Use `fitz update --no-self-update` to skip that check.
+Use the original manager for installations outside `~/.local/bin/fitz`.
+
+#### One-time upgrade from 0.3.0 or earlier
+
 Confirm `command -v fitz` points to the regular file `~/.local/bin/fitz`
 installed by this script. For a package-managed installation use its manager.
 Keep a backup for rollback. The installer checks the current binary digest
@@ -28,7 +40,7 @@ before replacing it.
 bin="$HOME/.local/bin/fitz"
 backup=$(mktemp "$bin.backup.XXXXXX") &&
   cp -p "$bin" "$backup" &&
-  digest=$(shasum -a 256 < "$backup") &&
+  digest=$(if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi < "$backup") &&
   installer=$(curl -fsSL https://ascarter.dev/fitz/install) &&
   sh -c "${installer:?Empty installer}" sh --replace-sha256 "${digest%% *}" &&
   "$bin" --version
@@ -80,7 +92,7 @@ mode = "link-files"
 Run `fitz plan` and `fitz apply` again. Fitz links each file into
 `~/.config/nvim/`, leaving other files in place.
 
-`fitz update` syncs your configuration if you keep it in Git, then upgrades
+After updating Fitz, `fitz update` syncs Git configuration checkouts, upgrades
 packages and applies your changes. **Upgrades cover all installed packages**
 for each selected manager, including those outside your configuration.
 

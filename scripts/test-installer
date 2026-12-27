@@ -59,3 +59,65 @@ RELEASE_URL="https://github.com/ascarter/fitz/releases/download/v$version/$filen
     ARCHIVE="$file" HOME="$temp/download" PATH="$temp/stub:$PATH" sh ./install.sh
 cmp "$dest" "$temp/download/.local/bin/fitz"
 echo 'Installer tests passed'
+
+# Run the installed executable against a synthetic release, including exec.
+HOME=$(cd "$HOME" && pwd -P)
+dest=$HOME/.local/bin/fitz
+export HOME PATH="$temp/stub:$PATH" COPYFILE_DISABLE=1
+export FITZ_CONFIG="$HOME/missing manifest.toml"
+export LATEST="$version" RELEASES=https://github.com/ascarter/fitz/releases
+export NAME=fitz-99.0.0-$target.tar.gz
+cat > "$temp/stub/curl" <<'SH'
+#!/bin/sh
+set -eu
+echo "$*" >> "$HOME/requests"
+case "$*" in
+    *" $RELEASES/latest")
+        [ "$LATEST" != offline ] || exit 22
+        printf '%s/tag/v%s' "$RELEASES" "$LATEST" ;;
+    *)
+        while [ "$#" -gt 0 ] && [ "$1" != -fsSL ]; do shift; done
+        [ "$#" -eq 4 ] && [ "$3" = -o ] || exit 1
+        case "$2" in
+            "$RELEASES/download/v99.0.0/$NAME") cp "$HOME/$NAME" "$4" ;;
+            "$RELEASES/download/v99.0.0/$NAME.sha256") cp "$HOME/$NAME.sha256" "$4" ;;
+            *) exit 1 ;;
+        esac ;;
+esac
+SH
+"$dest" self update > "$HOME/output"
+test ! -s "$HOME/output"
+LATEST=0.0.1 "$dest" self update
+test "$(wc -l < "$HOME/requests")" -eq 2
+: > "$HOME/requests"
+if "$dest" update --no-self-update --no-sync 2>"$HOME/error"; then exit 1; fi
+test ! -s "$HOME/requests"
+if "$temp/original" self update 2>"$HOME/error"; then exit 1; fi
+grep -q standalone "$HOME/error"
+test ! -s "$HOME/requests"
+for bad in offline 99.0.0-rc1; do
+    if LATEST=$bad "$dest" update 2>"$HOME/error"; then exit 1; fi
+    grep -Eq 'Fitz release' "$HOME/error"
+done
+export LATEST=99.0.0
+cat > "$HOME/fitz" <<'SH'
+#!/bin/sh
+if [ "$1" = --version ]; then echo 'fitz 99.0.0'; exit 0; fi
+printf '%s\n' "$@" > "$HOME/resumed"
+SH
+chmod +x "$HOME/fitz"
+cp LICENSE "$HOME/LICENSE"
+tar -czf "$HOME/$NAME" -C "$HOME" fitz LICENSE
+echo "invalid  $NAME" > "$HOME/$NAME.sha256"
+if "$dest" self update 2>"$HOME/error"; then exit 1; fi
+grep -q 'checksum mismatch' "$HOME/error"
+cmp "$dest" "$temp/original"
+(cd "$HOME"; if command -v sha256sum >/dev/null; then sha256sum "$NAME"; else shasum -a 256 "$NAME"; fi) > "$HOME/$NAME.sha256"
+"$dest" self update
+cmp "$dest" "$HOME/fitz"
+test ! -e "$HOME/resumed"
+cp "$temp/original" "$dest"
+set -- --config "$FITZ_CONFIG" update --only files --no-sync --verbose
+"$dest" "$@"
+printf '%s\n' "$@" --no-self-update | cmp - "$HOME/resumed"
+echo 'Self-update tests passed'

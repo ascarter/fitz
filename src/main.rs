@@ -35,14 +35,29 @@ enum Commands {
     Apply(Selection),
     /// Fail if any selected requirement is unsatisfied
     Status(Selection),
-    /// Fast-forward configuration, upgrade all packages in selected managers, apply and verify
+    /// Manage the standalone Fitz executable
+    #[command(name = "self")]
+    Manage {
+        #[command(subcommand)]
+        command: SelfCommand,
+    },
+    /// Update Fitz, fast-forward configuration, upgrade packages, apply and verify
     Update {
         #[command(flatten)]
         selection: Selection,
         /// Skip Git synchronization, using current files as-is
         #[arg(long)]
         no_sync: bool,
+        /// Skip the standalone Fitz update check
+        #[arg(long)]
+        no_self_update: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SelfCommand {
+    /// Install the latest stable Fitz release without loading configuration
+    Update,
 }
 
 #[derive(Args)]
@@ -82,7 +97,22 @@ fn execute(cli: Cli) -> anyhow::Result<bool> {
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),
         Commands::Apply(sel) => (Action::Apply, sel),
         Commands::Status(sel) => (Action::Status, sel),
-        Commands::Update { no_sync, selection } => (Action::Update { no_sync }, selection),
+        Commands::Manage {
+            command: SelfCommand::Update,
+        } => {
+            fitz_cli::self_update(false)?;
+            return Ok(true);
+        }
+        Commands::Update {
+            no_sync,
+            no_self_update,
+            selection,
+        } => {
+            if !no_self_update {
+                fitz_cli::self_update(true)?;
+            }
+            (Action::Update { no_sync }, selection)
+        }
     };
     run(
         Platform::detect()?,
