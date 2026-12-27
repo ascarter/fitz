@@ -318,8 +318,29 @@ fn native_cli() {
         concat!("fitz ", env!("CARGO_PKG_VERSION"))
     );
     h.cli(&["plan", "--bogus"], 2);
-    if Platform::detect().is_err() {
+    let Ok(platform) = Platform::detect() else {
         return;
+    };
+    // Keep a missing package after file-only deployment on every supported host.
+    h.put(
+        "dot files/fitz.toml",
+        &format!("{BASE}\n[packages.apt]\nbeta = 'latest'\n"),
+    );
+    if matches!(
+        platform,
+        Platform::Ubuntu | Platform::Debian | Platform::Raspbian
+    ) {
+        h.stub("dpkg", "echo amd64");
+        h.stub("dpkg-query", r#"while read -r pkg; do printf '%s\tamd64\tinstalled\n' "$pkg"; done < "$HOME/installed""#);
+        h.stub(
+            "sudo",
+            r#"echo "$*" >> "$HOME/events"
+case "$*" in
+    'apt-get update --error-on=any') ;;
+    'apt-get install -y --no-remove -- beta') echo beta >> "$HOME/installed" ;;
+    *) exit 99 ;;
+esac"#,
+        );
     }
     h.cli(&["profile", "list"], 2);
     h.cli(&["plan", "--profile", "base"], 2);
