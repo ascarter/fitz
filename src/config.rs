@@ -21,6 +21,7 @@ pub struct Manifest {
     pub packages: Packages,
     pub sources: Sources,
     pub files: Vec<FileSpec>,
+    pub installers: std::collections::BTreeMap<String, crate::installers::Installer>,
     pub fonts: std::collections::BTreeMap<String, crate::fonts::Font>,
 }
 
@@ -91,6 +92,7 @@ pub fn init(explicit: Option<&Path>) -> Result<()> {
     tmp.write_all(
         br#"# Preview with fitz plan, then deploy with fitz apply.
 # config.toml also loads conf.d/*.toml. Both use this directory for paths.
+# Add machine-specific settings in config.local.toml.
 # Optional extra files can be included before the first table.
 # include = ["extra.toml"]
 
@@ -271,10 +273,15 @@ impl Loader {
         // Keep the entry active so an implicit fragment cannot include it back.
         if self.active.len() == 1
             && let Some(dir) = &self.fragments
-            && (dir.is_symlink() || dir.try_exists()?)
         {
-            for fragment in includes(&base, "conf.d/*.toml").context("loading conf.d")? {
-                self.visit(fragment)?;
+            if dir.is_symlink() || dir.try_exists()? {
+                for fragment in includes(&base, "conf.d/*.toml").context("loading conf.d")? {
+                    self.visit(fragment)?;
+                }
+            }
+            let local = base.join("config.local.toml");
+            if local.is_symlink() || local.try_exists()? {
+                self.visit(local)?;
             }
         }
         self.active.pop();

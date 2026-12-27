@@ -2,14 +2,14 @@ use anyhow::{Context, Result, ensure};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
 
+pub fn executable(path: &std::path::Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
 pub fn available(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|p| {
-            p.join(program)
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|p| executable(&p.join(program))))
 }
 pub fn capture(cmd: &mut Command) -> Result<Output> {
     cmd.env("LC_ALL", "C")

@@ -3,7 +3,8 @@
 *Make yourself at home.*
 
 Describe your workstation in TOML. Fitz installs packages with native
-package managers, deploys configuration files and installs font families from ZIP archives.
+package managers, runs [vendor installers](CONFIGURATION.md#script-installers) for missing apps,
+deploys configuration files and installs font families from ZIP archives.
 
 ## Install
 
@@ -15,6 +16,26 @@ curl -fsSL https://ascarter.dev/fitz/install | sh
 
 The installer puts `fitz` in `~/.local/bin`. Make sure that directory is
 on your `PATH`.
+
+### Upgrade a standalone installation
+
+Confirm `command -v fitz` points to the regular file `~/.local/bin/fitz`
+installed by this script. For a package-managed installation use its manager.
+Keep a backup for rollback. The installer checks the current binary digest
+before replacing it.
+
+```sh
+bin="$HOME/.local/bin/fitz"
+backup=$(mktemp "$bin.backup.XXXXXX") &&
+  cp -p "$bin" "$backup" &&
+  digest=$(shasum -a 256 < "$backup") &&
+  installer=$(curl -fsSL https://ascarter.dev/fitz/install) &&
+  sh -c "${installer:?Empty installer}" sh --replace-sha256 "${digest%% *}" &&
+  "$bin" --version
+```
+
+Run `fitz plan` before applying changes. To roll back, restore the saved
+binary with `cp -p "$backup" "$bin"` and use a compatible configuration.
 
 ## Shell completion
 
@@ -42,7 +63,7 @@ ripgrep = "latest"
 
 ```sh
 fitz plan     # Preview changes
-fitz apply    # Install missing packages and deploy files
+fitz apply    # Install missing packages, tools and fonts and deploy files
 fitz status   # Check for drift
 ```
 
@@ -62,6 +83,13 @@ Run `fitz plan` and `fitz apply` again. Fitz links each file into
 `fitz update` syncs your configuration if you keep it in Git, then upgrades
 packages and applies your changes. **Upgrades cover all installed packages**
 for each selected manager, including those outside your configuration.
+
+Split shared settings into `conf.d/*.toml` and select machine-specific profiles
+in `config.local.toml` alongside `config.toml`.
+
+Review `fitz plan --only installers` before enabling vendor scripts. Both
+apply and update can run downloaded code for missing tools. Use the vendor’s
+own updater for installed tools.
 
 See the [configuration guide](CONFIGURATION.md) for package sources,
 file rules and configuration discovery, or browse the [examples](examples/).

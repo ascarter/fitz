@@ -24,13 +24,13 @@ With `config.toml` as the entry point, Fitz also loads adjacent
 is optional. Both the main file and these fragments resolve includes and
 file sources from the directory containing `config.toml`. Other included
 files resolve paths from their own directory. A differently named entry
-point loads only its explicit includes.
+point skips automatic fragment and local manifest discovery.
 
 An `include` list belongs at the top level, before any table headers.
 Any TOML file can serve as an entry point.
 
 ```toml
-include = ["common.toml", "optional/*.toml"]
+include = ["common.toml", "profiles/*.toml"]
 
 [packages.cask]
 ghostty = "latest"
@@ -42,6 +42,18 @@ unless the pattern starts with a dot. A glob can match zero files. Missing
 directories, missing literal files, cycles and nesting beyond 64 files
 are errors. Repeated files are read once. Identical applicable declarations
 coalesce and conflicts report their origins. There is no override order.
+
+When the entry point is `config.toml`, Fitz loads an adjacent
+`config.local.toml` after any shared fragments. Use it to select profiles
+for this machine and add `/config.local.toml` to your repository’s `.gitignore`.
+
+```toml
+include = ["profiles/desktop.toml", "profiles/virtualization.toml"]
+```
+
+Profiles are ordinary manifests. The usual conflict rules apply. Other
+`*.local.toml` files have no special meaning. They load only through normal
+discovery such as `conf.d/*.toml` or explicit includes.
 
 ## Package declarations
 
@@ -123,6 +135,45 @@ curl. Privileged DNF commands use sudo and retain native prompts.
 Flatpak operates in user scope. Each application names a declared remote.
 An existing Flatpak installation works independently of DNF. Declare the
 `flatpak` DNF package to install the executable if needed.
+
+## Script installers
+
+Declare a vendor installation script by its HTTPS URL.
+
+```toml
+[installers.uv]
+url = "https://astral.sh/uv/install.sh"
+shell = "sh"
+executable = "~/.local/bin/uv"
+env = { UV_INSTALL_DIR = "${HOME}/.local/bin", UV_NO_MODIFY_PATH = "1" }
+
+[installers.rustup]
+url = "https://sh.rustup.rs"
+args = ["-y", "--no-modify-path"]
+executable = "~/.cargo/bin/rustup"
+os = "linux"
+distro = "fedora"
+```
+
+Fitz checks for the installer name on PATH or, when specified, an executable at
+the exact path using the same prefixes as file targets. This check does
+not set the installation directory. Configure that with vendor arguments
+or environment variables. A broken link or
+non-executable at that path blocks deployment. The optional `os`, `distro`
+and `arch` filters work like file filters.
+
+Review `fitz plan --only installers` and the vendor scripts before applying.
+Plan and status never download installers. Apply and update run installers for missing
+tools in name order after packages. Fitz downloads each script completely
+over HTTPS before running it as your user with `sh` (default) or `bash`.
+Arguments are literal strings. Installer environment values expand only
+`${HOME}`. Keep secrets out of manifests and URLs.
+
+**Trust the source before enabling an installer.** Scripts can change upstream
+and execute arbitrary code on first install, including after a Git update.
+Fitz checks the exit status and executable, but cannot undo script changes.
+Inspect partial installs before retrying. Existing executables are skipped.
+Use the vendor's tools for upgrades and removal.
 
 ## Font declarations
 
@@ -207,7 +258,7 @@ non-executable files. A reported saved original must be reviewed before retrying
 |---|---|---|
 | `completion <shell>` | Generate a shell completion script without loading configuration | Script written to stdout |
 | `init` | Write a commented manifest | Created a new file |
-| `plan` | Inspect packages, files and fonts | No blockers, even if changes are pending |
+| `plan` | Inspect packages, installers, files and fonts | No blockers, even if changes are pending |
 | `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |
 | `status` | Inspect and report drift | Requirements satisfied |
 | `update` | Synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
@@ -216,7 +267,7 @@ Operational errors return 1. Invalid CLI syntax returns 2. Successful
 status and unchanged apply are quiet. Failures go to stderr.
 
 - `--verbose` includes satisfied items.
-- `--only files`, `--only fonts` or `--only packages` limits inspection and deployment.
+- `--only installers`, `--only files`, `--only fonts` or `--only packages` limits inspection and deployment.
   Each scope is independent. Run an unrestricted plan before splitting work.
 - `plan --diff` shows unified text diffs for conflicts, which may expose private data.
 - `update --no-sync` skips Git synchronization. **Package upgrades still run.**

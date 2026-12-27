@@ -1125,3 +1125,117 @@ fn invalid_file_filters_block_deployment() {
         assert!(!h.root.join("selected").exists());
     }
 }
+
+#[test]
+fn only_the_standard_entry_discovers_config_local() {
+    let h = Home::new();
+    h.put("dot files/config.toml", "");
+    h.put(
+        "dot files/config.local.toml",
+        "include = ['profiles/dev.toml']",
+    );
+    h.put(
+        "dot files/profiles/dev.toml",
+        "[packages.brew]\neditor='latest'",
+    );
+    h.put(
+        "dot files/profiles/dev.local.toml",
+        "[packages.brew]\nwork='latest'",
+    );
+    h.put("dot files/work.local.toml", "invalid");
+    h.put("dot files/custom.toml", "");
+    h.put("dot files/custom.local.toml", "invalid");
+    let plan = h.simulated_at("mac", "plan", 0, "config.toml").0;
+    assert!(plan.contains("editor") && !plan.contains("formula work"));
+    h.simulated_at("mac", "status", 0, "custom.toml");
+    h.put(
+        "dot files/conf.d/base.toml",
+        "include=['profiles/dev.local.toml']",
+    );
+    let plan = h.simulated_at("mac", "plan", 0, "config.toml").0;
+    assert_eq!(plan.matches("formula work").count(), 1);
+    assert!(plan.contains("editor"));
+    h.put("dot files/config.local.toml", "include=['config.toml']");
+    assert!(
+        h.simulated_at("mac", "plan", 1, "config.toml")
+            .1
+            .contains("circular")
+    );
+}
+
+#[test]
+fn installers_are_filtered_literal_and_repeatable() {
+    let h = Home::new();
+    h.put(
+        "dot files/fitz.toml",
+        r#"
+[installers.tool]
+url="https://example.org/install"
+shell="bash"
+args=["--option", "two words"]
+env={ DEST="${HOME}/tool path", VALUE="$(exit 1)" }
+executable="~/tool path"
+distro="fedora"
+"#,
+    );
+    h.stub("curl",r#"
+test "$1 $2 $3 $4 $5 $6 $7 $8" = "-q --proto =https --proto-redir =https -gfsSL https://example.org/install -o"
+echo fetch >> "$HOME/events"
+/bin/cat > "$9" <<'EOF'
+set -eu
+[[ "$1" == --option && "$2" == "two words" && "$VALUE" == '$(exit 1)' ]]
+echo installed >> "$HOME/events"
+echo tool > "$DEST"
+/bin/chmod +x "$DEST"
+EOF"#);
+    h.simulated("mac", "apply", 0);
+    h.simulated("fedora", "apply --only files", 0);
+    assert!(
+        h.simulated("fedora", "plan --only installers", 0)
+            .0
+            .contains("installer tool")
+    );
+    h.simulated("fedora", "status", 1);
+    assert_eq!(h.read("events"), "");
+    h.simulated("fedora", "apply --only installers", 0);
+    h.simulated("fedora", "apply", 0);
+    h.simulated("fedora", "no-sync", 0);
+    h.simulated("fedora", "status", 0);
+    assert_eq!(h.read("events"), "fetch\ninstalled\n");
+}
+
+#[test]
+fn failed_downloads_never_execute_and_installers_must_provide_the_command() {
+    let h = Home::new();
+    h.put(
+        "dot files/fitz.toml",
+        "[installers.demo]\nurl='https://example.org/install'",
+    );
+    for (stub, error) in [
+        (
+            r#"echo 'echo partial >> "$HOME/events"' > "$9"; exit 18"#,
+            "curl",
+        ),
+        ("exit 0", "empty installer"),
+        (r#"echo 'exit 8' > "$9""#, "installer exited"),
+        (r#"echo ':' > "$9""#, "did not provide"),
+    ] {
+        h.stub("curl", stub);
+        let err = h.simulated("mac", "apply", 1).1;
+        assert!(err.contains(error), "{err}");
+        assert_eq!(h.read("events"), "");
+    }
+    h.stub("demo", "exit 99");
+    h.simulated("mac", "apply", 0);
+    for invalid in [
+        "url='http://bad'",
+        "url='https://test'\nshell='fish'",
+        "url='https://test'\nenv={'bad-key'='value'}",
+    ] {
+        h.put(
+            "dot files/fitz.toml",
+            &format!("[installers.demo]\n{invalid}"),
+        );
+        h.simulated("mac", "plan", 1);
+    }
+}

@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Deployment {
+    pub installers: crate::installers::Installers,
     pub files: Vec<Mapping>,
     _fonts: crate::fonts::Fonts,
     pub brew: Brew,
@@ -29,9 +30,14 @@ pub(crate) fn matches_arch(name: &str) -> Result<bool> {
     Ok(name == env::consts::ARCH)
 }
 
-fn matches_host(spec: &FileSpec, platform: Platform) -> Result<bool> {
-    if let Some(id) = &spec.distro {
-        ensure!(spec.os != Some(Os::Macos), "distro requires Linux");
+pub fn matches_host(
+    platform: Platform,
+    os: Option<Os>,
+    distro: &Option<String>,
+    arch: &Option<String>,
+) -> Result<bool> {
+    if let Some(id) = distro {
+        ensure!(os != Some(Os::Macos), "distro requires Linux");
         ensure!(
             !id.is_empty()
                 && id
@@ -40,21 +46,19 @@ fn matches_host(spec: &FileSpec, platform: Platform) -> Result<bool> {
             "invalid distro ID {id:?}"
         );
     }
-    let arch_matches = spec
-        .arch
+    let arch_matches = arch
         .as_deref()
         .map(matches_arch)
         .transpose()?
         .unwrap_or(true);
     Ok(arch_matches
-        && spec.os.is_none_or(|os| os == platform.os())
-        && spec
-            .distro
+        && os.is_none_or(|os| os == platform.os())
+        && distro
             .as_deref()
             .is_none_or(|id| Some(id) == platform.distro()))
 }
 
-fn target(home: &Path, value: &str, mode: Mode) -> Result<PathBuf> {
+pub fn target(home: &Path, value: &str, mode: Mode) -> Result<PathBuf> {
     let (key, rest) = value.split_once('/').unwrap_or((value, ""));
     let base = match key {
         "~" => home.to_owned(),
@@ -85,6 +89,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         .parent()
         .context("missing configuration directory")?
         .to_owned();
+    let mut installers = crate::installers::Installers::new();
     let mut fonts = crate::fonts::Fonts::default();
     let mut packages = Resolver::default();
     let mut files = Vec::new();
@@ -100,6 +105,12 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
                 .add(platform, &origin, manifest.packages, manifest.sources)
                 .with_context(|| format!("packages in {}", origin.display()))?;
         }
+        if matches!(only, None | Some(Scope::Installers)) {
+            for (name, spec) in manifest.installers {
+                crate::installers::add(&mut installers, &home, platform, &name, spec)
+                    .with_context(|| format!("installer {name} in {}", origin.display()))?;
+            }
+        }
         if matches!(only, None | Some(Scope::Fonts)) {
             for (family, spec) in manifest.fonts {
                 fonts
@@ -111,7 +122,9 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
             for (index, spec) in manifest.files.iter().enumerate() {
                 let location = origin.strip_prefix(&root).unwrap_or(&origin);
                 let label = format!("{} files[{}]", location.display(), index + 1);
-                if !matches_host(spec, platform).with_context(|| label.clone())? {
+                if !matches_host(platform, spec.os, &spec.distro, &spec.arch)
+                    .with_context(|| label.clone())?
+                {
                     continue;
                 }
                 expand(&home, &base, spec, &label, &mut files, &mut protected)
@@ -125,6 +138,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
     fonts.resolve(&home, platform, &mut files, &mut protected)?;
     check_destinations(&files, platform, &protected)?;
     Ok(Deployment {
+        installers,
         _fonts: fonts,
         files,
         brew: packages.brew,

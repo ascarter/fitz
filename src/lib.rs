@@ -5,6 +5,7 @@ mod dnf;
 mod files;
 mod flatpak;
 mod fonts;
+mod installers;
 mod model;
 mod packages;
 mod process;
@@ -22,6 +23,7 @@ pub enum Scope {
     Files,
     Fonts,
     Packages,
+    Installers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,7 @@ impl Platform {
 
 fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>) {
     let (mut report, states) = files::inspect(&deploy.files, diff);
+    report.merge(installers::inspect(&deploy.installers));
     report.merge(brew::inspect(&deploy.brew));
     let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
     report.merge(packages);
@@ -132,6 +135,7 @@ pub fn run(
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
         dnf::apply(&deploy.dnf).context("applying DNF packages")?;
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
+        installers::apply(&deploy.installers)?;
         files::apply(&deploy.files, &states).context("deploying files")?;
         if refresh_fonts {
             process::run(std::process::Command::new("fc-cache").arg("-f"))

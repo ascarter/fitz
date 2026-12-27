@@ -15,7 +15,7 @@ hash_file() {
 }
 fetch() { curl -q --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$2"; }
 main() {
-    version=0.2.0
+    version=0.3.0
     archive='' expected='' replace=''
     while [ "$#" -gt 0 ]; do
         case $1 in -h|--help) usage; exit 0 ;; esac
