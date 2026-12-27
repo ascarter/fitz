@@ -23,6 +23,9 @@ publication after all three native builds pass.
    self-replacement and resumption of the original update command. The release
    rehearsal uses a stand-in for the GitHub CLI.
 4. Commit the changes, push to `main` and wait for the checks to pass.
+   Build Linux artifacts on Ubuntu 22.04 to keep their glibc requirements
+   compatible with Debian 12. Test the packaged binaries on both architectures
+   before changing the build image.
    The macOS runner runs the demo. Both Linux runners run
    `scripts/test-fedora` and `scripts/test-apt` in disposable Fedora, Debian
    and Ubuntu containers. Run `scripts/test-apt ubuntu:24.04` for Ubuntu.
