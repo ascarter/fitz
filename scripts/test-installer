@@ -86,7 +86,7 @@ case "$*" in
 esac
 SH
 "$dest" self update > "$HOME/output"
-test ! -s "$HOME/output"
+grep -Fq "Fitz $version is up to date." "$HOME/output"
 LATEST=0.0.1 "$dest" self update
 test "$(wc -l < "$HOME/requests")" -eq 2
 : > "$HOME/requests"

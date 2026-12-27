@@ -42,7 +42,10 @@ jobs:
       - if: runner.os == 'macOS'
         run: scripts/demo
       - if: runner.os == 'Linux'
-        run: scripts/test-fedora
+        run: |
+          scripts/test-fedora
+          scripts/test-apt debian:bookworm
+          scripts/test-apt ubuntu:24.04
       - uses: actions/upload-artifact@v7
         with:
           name: fitz-${{ matrix.target }}

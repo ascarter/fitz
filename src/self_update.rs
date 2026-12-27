@@ -56,11 +56,19 @@ pub fn self_update(resume: bool) -> Result<()> {
             "self-update requires the standalone executable at {}. Update this installation with its original manager",
             dest.display()
         );
+        println!("Fitz {CURRENT} (external installation).");
         return Ok(());
     }
     let old = process::digest(&running)?;
     let release = latest().context("checking for a Fitz release")?;
-    if version(&release).context("invalid Fitz release version")? <= version(CURRENT)? {
+    let latest_version = version(&release).context("invalid Fitz release version")?;
+    let current = version(CURRENT)?;
+    if latest_version <= current {
+        if latest_version == current {
+            println!("Fitz {CURRENT} is up to date.");
+        } else {
+            println!("Fitz {CURRENT} is newer than the latest release ({release}).");
+        }
         return Ok(());
     }
     // Use the same archive checks and same-filesystem replacement as first install.
@@ -77,7 +85,9 @@ pub fn self_update(resume: bool) -> Result<()> {
         .status()
         .context("starting the embedded Fitz installer")?;
     ensure!(status.success(), "Fitz installer failed ({status})");
-    println!("Updated Fitz {CURRENT} to {release}");
+    if !resume {
+        println!("Updated Fitz {CURRENT} to {release}");
+    }
     if resume {
         // The new version must parse the original arguments and load the manifest.
         let err = Command::new(&dest)

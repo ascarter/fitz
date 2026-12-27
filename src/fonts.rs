@@ -57,7 +57,7 @@ impl Fonts {
         }
         let dest = match platform {
             Platform::Macos => home.join("Library/Fonts"),
-            Platform::Fedora => config::xdg(home, "XDG_DATA_HOME", ".local/share")?.join("fonts"),
+            _ => config::xdg(home, "XDG_DATA_HOME", ".local/share")?.join("fonts"),
         };
         for (family, (base, spec)) in &self.families {
             let dir = tempfile::tempdir()?;

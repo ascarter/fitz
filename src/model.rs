@@ -5,6 +5,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub enum Platform {
     Macos,
     Fedora,
+    Ubuntu,
+    Debian,
+    Raspbian,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize)]
@@ -18,7 +21,7 @@ impl Platform {
     pub(crate) fn os(self) -> Os {
         match self {
             Self::Macos => Os::Macos,
-            Self::Fedora => Os::Linux,
+            _ => Os::Linux,
         }
     }
 
@@ -26,6 +29,9 @@ impl Platform {
         match self {
             Self::Macos => None,
             Self::Fedora => Some("fedora"),
+            Self::Ubuntu => Some("ubuntu"),
+            Self::Debian => Some("debian"),
+            Self::Raspbian => Some("raspbian"),
         }
     }
 }

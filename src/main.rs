@@ -35,6 +35,11 @@ enum Commands {
     Apply(Selection),
     /// Fail if any selected requirement is unsatisfied
     Status(Selection),
+    /// List and select configuration profiles
+    Profiles {
+        #[command(subcommand)]
+        command: Option<fitz_cli::profiles::Command>,
+    },
     /// Manage the standalone Fitz executable
     #[command(name = "self")]
     Manage {
@@ -97,6 +102,18 @@ fn execute(cli: Cli) -> anyhow::Result<bool> {
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),
         Commands::Apply(sel) => (Action::Apply, sel),
         Commands::Status(sel) => (Action::Status, sel),
+        Commands::Profiles { command } => {
+            if let Some(command) = command {
+                fitz_cli::profiles::run(cli.config.as_deref(), command)?;
+            } else {
+                let mut cli = Cli::command();
+                cli.build();
+                cli.find_subcommand_mut("profiles")
+                    .expect("profiles subcommand")
+                    .print_help()?;
+            }
+            return Ok(true);
+        }
         Commands::Manage {
             command: SelfCommand::Update,
         } => {
@@ -110,6 +127,8 @@ fn execute(cli: Cli) -> anyhow::Result<bool> {
         } => {
             if !no_self_update {
                 fitz_cli::self_update(true)?;
+            } else {
+                println!("Fitz {}", env!("CARGO_PKG_VERSION"));
             }
             (Action::Update { no_sync }, selection)
         }

@@ -1,3 +1,4 @@
+mod apt;
 mod brew;
 mod catalog;
 mod config;
@@ -9,6 +10,7 @@ mod installers;
 mod model;
 mod packages;
 mod process;
+pub mod profiles;
 mod self_update;
 mod source;
 mod sync;
@@ -41,21 +43,33 @@ impl Platform {
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return Ok(Self::Macos);
         }
-        if cfg!(target_os = "linux")
-            && !Path::new("/run/ostree-booted").try_exists()?
-            && std::fs::read_to_string("/etc/os-release")?
-                .lines()
-                .any(|s| matches!(s, "ID=fedora" | "ID=\"fedora\""))
-        {
-            return Ok(Self::Fedora);
+        if cfg!(target_os = "linux") && !Path::new("/run/ostree-booted").try_exists()? {
+            return Self::linux(&std::fs::read_to_string("/etc/os-release")?);
         }
-        bail!("requires Apple Silicon macOS or DNF-based Fedora")
+        bail!(
+            "requires Apple Silicon macOS, DNF-based Fedora or APT-based Debian, Ubuntu or Raspberry Pi OS"
+        )
+    }
+
+    fn linux(release: &str) -> Result<Self> {
+        let id = release
+            .lines()
+            .find_map(|line| line.strip_prefix("ID="))
+            .context("missing ID in /etc/os-release")?;
+        match id.trim().trim_matches(['\'', '"']) {
+            "fedora" => Ok(Self::Fedora),
+            "debian" => Ok(Self::Debian),
+            "ubuntu" => Ok(Self::Ubuntu),
+            "raspbian" => Ok(Self::Raspbian),
+            _ => bail!("unsupported Linux distribution {id}"),
+        }
     }
 }
 
 fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>) {
     let (mut report, states) = files::inspect(&deploy.files, diff);
     report.merge(installers::inspect(&deploy.installers));
+    report.merge(apt::inspect(&deploy.apt));
     report.merge(brew::inspect(&deploy.brew));
     let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
     report.merge(packages);
@@ -100,9 +114,15 @@ pub fn run(
     if let Action::Update { no_sync: false } = action {
         sync::sync(&path).context("configuration synchronization failed")?;
     }
+    if matches!(action, Action::Update { no_sync: true }) {
+        println!("Configuration sync skipped (--no-sync).");
+    }
     let deploy = catalog::resolve(path, platform, only)?;
     let (report, states) = inspect(&deploy, matches!(action, Action::Plan { diff: true }));
     show(&report, verbose, action == Action::Status);
+    if matches!(action, Action::Plan { .. }) && report.clean() {
+        println!("No changes needed.");
+    }
     if !report.blockers.is_empty() {
         if writes {
             eprintln!("Preflight blocked. No package or file deployment started.");
@@ -113,7 +133,7 @@ pub fn run(
         return Ok(action != Action::Status || report.clean());
     }
 
-    let refresh_fonts = platform == Platform::Fedora
+    let refresh_fonts = platform.os() == model::Os::Linux
         && deploy
             .files
             .iter()
@@ -134,6 +154,7 @@ pub fn run(
                 flatpak::upgrade().context("upgrading user Flatpaks")?;
             }
         }
+        apt::apply(&deploy.apt, update).context("applying APT packages")?;
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
         dnf::apply(&deploy.dnf).context("applying DNF packages")?;
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
@@ -153,5 +174,29 @@ pub fn run(
         eprintln!("fitz: verification failed");
         show(&verified, false, true);
     }
+    if update && verified.clean() {
+        println!("All selected resources are up to date.");
+    }
     Ok(verified.clean())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distro_detection_uses_id_not_id_like() {
+        for (id, platform) in [
+            ("ubuntu", Platform::Ubuntu),
+            ("debian", Platform::Debian),
+            ("raspbian", Platform::Raspbian),
+            ("fedora", Platform::Fedora),
+        ] {
+            assert_eq!(
+                Platform::linux(&format!("ID_LIKE=other\nID=\"{id}\"")).unwrap(),
+                platform
+            );
+            assert_eq!(platform.distro(), Some(id));
+        }
+        assert!(Platform::linux("ID=unknown\nID_LIKE=debian").is_err());
+    }
 }

@@ -55,10 +55,32 @@ Profiles are ordinary manifests. The usual conflict rules apply. Other
 `*.local.toml` files have no special meaning. They load only through normal
 discovery such as `conf.d/*.toml` or explicit includes.
 
+### Select profiles
+
+Create regular files named `profiles/NAME.toml` next to the main manifest.
+Use simple names like `desktop` or `dev-tools`. Hidden files, symlinks and
+`*.local.toml` files are excluded from the profile list.
+
+```sh
+fitz profiles                 # Show help
+fitz profiles list            # All names, with (active) on selected profiles
+fitz profiles status          # Active names only, one per line
+fitz profiles enable desktop
+fitz profiles disable desktop
+```
+
+Listing shows which profiles are loaded, including indirect includes.
+Selection requires a `config.toml` entry point. Fitz checks the resulting
+include graph before atomically writing the local file. It preserves other
+settings. If another include or glob would keep a profile active, edit that
+include directly. Disabling a profile never removes installed resources.
+Run `fitz plan` before applying changes.
+
 ## Package declarations
 
 Use the native name as the key in each section. Fitz reads Homebrew
-formulae and casks on macOS, and DNF packages and user Flatpaks on Fedora.
+formulae and casks on macOS, DNF packages and user Flatpaks on Fedora,
+and APT packages on Debian, Ubuntu and Raspberry Pi OS.
 List a tool under each manager you use, even when its name is the same.
 
 ```toml
@@ -69,6 +91,10 @@ fzf = "latest"
 
 [packages.cask]
 ghostty = "latest"
+
+[packages.apt]
+fd-find = "latest"
+fzf = "latest"
 
 [packages.dnf]
 fd-find = "latest"
@@ -89,6 +115,20 @@ An options table can restrict a package to one `arch`. For alternatives,
 give each table a distinct architecture. Fitz selects the matching entry.
 Repeated identical declarations merge. Conflicting declarations identify
 both files.
+
+### APT packages
+
+Use native package names from configured repositories. Fitz selects APT for
+`debian`, `ubuntu` and `raspbian` in `/etc/os-release`. Use the actual ID for
+distro filters. Linux release binaries require amd64 or arm64 user space.
+Fitz reads the local dpkg inventory for installed native and architecture-
+independent packages. A foreign architecture or residual configuration alone
+does not satisfy a declaration.
+
+When packages are missing, apply refreshes the package indexes and runs
+`sudo apt-get install -y --no-remove` for those packages. Failed refreshes
+stop installation. Resolve repository errors before retrying. Manage third-party
+repositories and signing keys separately.
 
 ### Homebrew sources
 
@@ -198,7 +238,7 @@ Only basenames are installed. Duplicate targets, conflicting local files
 and symlinks block deployment. Existing identical copies are left alone.
 Removing a family does not delete installed fonts.
 
-macOS uses `~/Library/Fonts`. Fedora uses `${XDG_DATA_HOME}/fonts` and
+macOS uses `~/Library/Fonts`. Linux uses `${XDG_DATA_HOME}/fonts` and
 runs `fc-cache -f` once after installing any fonts. If that command fails,
 the copies remain installed. Repair fontconfig and run `fc-cache -f` manually.
 
@@ -258,13 +298,17 @@ non-executable files. A reported saved original must be reviewed before retrying
 |---|---|---|
 | `completion <shell>` | Generate a shell completion script without loading configuration | Script written to stdout |
 | `init` | Write a commented manifest | Created a new file |
+| `profiles list` | Mark active profiles in the full list | Selection resolved |
+| `profiles status` | Print active names only | Selection resolved, even when empty |
+| `profiles enable NAME` / `profiles disable NAME` | Edit local includes only | Selection satisfied |
 | `plan` | Inspect packages, installers, files and fonts | No blockers, even if changes are pending |
 | `apply` | Preflight, install missing resources, deploy and verify | Requirements satisfied |
 | `status` | Inspect and report drift | Requirements satisfied |
 | `self update` | Update the standalone executable only | Current or upgraded |
 | `update` | Update Fitz, synchronize Git when applicable, preflight, upgrade, apply and verify | Update completed and verified |
 
-Operational errors return 1. Invalid CLI syntax returns 2. Successful
+Operational errors return 1. Invalid CLI syntax returns 2. A clean plan
+prints `No changes needed.` Successful
 status and unchanged apply are quiet. Failures go to stderr.
 
 - `--verbose` includes satisfied items.
@@ -283,8 +327,9 @@ the second release check. If the check or installation fails, deployment
 stops. Retry or explicitly pass `--no-self-update` to use the current binary.
 A later deployment failure leaves the upgraded Fitz in place.
 
-`fitz self update` works without a valid configuration. It is quiet when
-the running version is current or newer. Both commands use the embedded
+`fitz self update` works without a valid configuration. It reports the
+running version when current or newer. Workstation updates also report Git
+sync status and confirm successful verification. Both commands use the embedded
 installer to verify the archive checksum and binary version and atomically
 replace the standalone file. Only a single-link executable at
 `~/.local/bin/fitz` is eligible. Other installations skip automatic updates
@@ -312,5 +357,6 @@ A file-only update still synchronizes Git and skips package managers.
 | Selected manager | Upgrade commands |
 |---|---|
 | Homebrew | `brew update` followed by `brew upgrade` |
+| APT | `sudo apt-get update --error-on=any` followed by `sudo apt-get upgrade -y` |
 | DNF | `sudo dnf upgrade --refresh` |
 | Flatpak | `flatpak update --user` if available |

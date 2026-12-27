@@ -11,8 +11,9 @@ use std::{
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Packages {
-    brew: BTreeMap<String, Spec<BrewPackage>>,
-    cask: BTreeMap<String, Spec<BrewPackage>>,
+    brew: BTreeMap<String, Spec<NativePackage>>,
+    cask: BTreeMap<String, Spec<NativePackage>>,
+    apt: BTreeMap<String, Spec<NativePackage>>,
     dnf: BTreeMap<String, Spec<DnfPackage>>,
     flatpak: BTreeMap<String, Spec<FlatpakPackage>>,
 }
@@ -68,7 +69,7 @@ enum Spec<T> {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BrewPackage {
+struct NativePackage {
     #[serde(rename = "version")]
     _version: Option<Version>,
     arch: Option<String>,
@@ -134,6 +135,7 @@ enum Request {
 #[derive(Default)]
 pub struct Resolver {
     pub brew: Brew,
+    pub apt: BTreeSet<String>,
     pub dnf: Dnf,
     pub flatpak: Flatpaks,
     owners: BTreeMap<String, (Request, String)>,
@@ -176,6 +178,19 @@ impl Resolver {
                         "{at}: expected HTTPS tap URL"
                     );
                     self.record(&name.to_ascii_lowercase(), Request::Tap(tap.url), &at)?;
+                }
+            }
+            Platform::Debian | Platform::Ubuntu | Platform::Raspbian => {
+                for (name, spec) in packages.apt {
+                    let at = location("packages.apt", &name);
+                    crate::apt::validate(&name).with_context(|| at.clone())?;
+                    if spec
+                        .select(|p| p.arch.as_deref())
+                        .with_context(|| at)?
+                        .is_some()
+                    {
+                        self.apt.insert(name);
+                    }
                 }
             }
             Platform::Fedora => {

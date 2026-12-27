@@ -103,6 +103,10 @@ pub fn init(explicit: Option<&Path>) -> Result<()> {
 [packages.cask]
 # ghostty = "latest"
 
+[packages.apt]
+# neovim = "latest"
+# ripgrep = "latest"
+
 [packages.dnf]
 # neovim = "latest"
 # ripgrep = "latest"
@@ -218,6 +222,7 @@ pub struct Loaded {
 
 #[derive(Default)]
 struct Loader {
+    local_edit: Option<(PathBuf, Manifest)>,
     fragments: Option<PathBuf>,
     active: Vec<PathBuf>,
     visited: BTreeSet<PathBuf>,
@@ -239,12 +244,17 @@ impl Loader {
             "include nesting limit reached at {}",
             path.display()
         );
-        ensure!(
-            path.is_file() && !path.is_symlink(),
-            "expected regular manifest {}",
-            path.display()
-        );
-        let manifest: Manifest = read(&path)?;
+        let manifest =
+            if let Some((_, manifest)) = self.local_edit.take_if(|(file, _)| file == &path) {
+                manifest
+            } else {
+                ensure!(
+                    path.is_file() && !path.is_symlink(),
+                    "expected regular manifest {}",
+                    path.display()
+                );
+                read(&path)?
+            };
         ensure!(
             manifest.schema_version.unwrap_or(1) == 1,
             "{}: unsupported schema_version",
@@ -280,7 +290,7 @@ impl Loader {
                 }
             }
             let local = base.join("config.local.toml");
-            if local.is_symlink() || local.try_exists()? {
+            if self.local_edit.is_some() || local.is_symlink() || local.try_exists()? {
                 self.visit(local)?;
             }
         }
@@ -290,7 +300,14 @@ impl Loader {
 }
 
 pub fn load(path: PathBuf) -> Result<Vec<Loaded>> {
-    let mut loader = Loader::default();
+    load_with_local(path, None)
+}
+
+pub fn load_with_local(path: PathBuf, local: Option<Manifest>) -> Result<Vec<Loaded>> {
+    let mut loader = Loader {
+        local_edit: local.map(|m| (path.with_file_name("config.local.toml"), m)),
+        ..Loader::default()
+    };
     if path.file_name().is_some_and(|n| n == "config.toml") {
         loader.fragments = Some(path.with_file_name("conf.d"));
     }

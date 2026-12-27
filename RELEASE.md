@@ -24,18 +24,19 @@ publication after all three native builds pass.
    rehearsal uses a stand-in for the GitHub CLI.
 4. Commit the changes, push to `main` and wait for the checks to pass.
    The macOS runner runs the demo. Both Linux runners run
-   `scripts/test-fedora` in a native Fedora container. To run that test
-   locally, use a Linux build, Docker or a compatible `CONTAINER_RUNTIME`,
+   `scripts/test-fedora` and `scripts/test-apt` in disposable Fedora, Debian
+   and Ubuntu containers. Run `scripts/test-apt ubuntu:24.04` for Ubuntu.
+   To run these tests locally, use a Linux build, Docker or a compatible `CONTAINER_RUNTIME`,
    and network access.
 
 ## Publish
 
 From the tested commit, create and push the matching tag. For example,
-to publish version 0.3.1, run these commands.
+to publish version 0.4.0, run these commands.
 
 ```sh
-git tag -a v0.3.1 -m "Fitz v0.3.1"
-git push origin refs/tags/v0.3.1
+git tag -a v0.4.0 -m "Fitz v0.4.0"
+git push origin refs/tags/v0.4.0
 ```
 
 The workflow rebuilds the tag on Apple Silicon macOS, Linux AMD64 and

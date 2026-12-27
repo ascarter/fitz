@@ -8,7 +8,8 @@ deploys configuration files and installs font families from ZIP archives.
 
 ## Install
 
-Fitz supports macOS on Apple Silicon (Homebrew) and Fedora (DNF5 and Flatpak).
+Fitz supports macOS on Apple Silicon (Homebrew) and 64-bit Linux on x86 or ARM.
+Use DNF5 and Flatpak on Fedora or APT on Debian, Ubuntu and Raspberry Pi OS.
 
 ```sh
 curl -fsSL https://ascarter.dev/fitz/install | sh
@@ -49,6 +50,12 @@ backup=$(mktemp "$bin.backup.XXXXXX") &&
 Run `fitz plan` before applying changes. To roll back, restore the saved
 binary with `cp -p "$backup" "$bin"` and use a compatible configuration.
 
+### Moving to 0.4.0
+
+Upgrade Fitz before pulling a configuration that declares `[packages.apt]`,
+even on macOS or Fedora. Earlier versions reject that table. With standalone
+0.3.1, run `fitz self update` and confirm `fitz --version` before switching.
+
 ## Shell completion
 
 Run `fitz completion --help` to list shells. For Zsh, add the following
@@ -65,6 +72,10 @@ package names for each platform you manage.
 
 ```toml
 [packages.brew]
+neovim = "latest"
+ripgrep = "latest"
+
+[packages.apt]
 neovim = "latest"
 ripgrep = "latest"
 
@@ -97,7 +108,19 @@ packages and applies your changes. **Upgrades cover all installed packages**
 for each selected manager, including those outside your configuration.
 
 Split shared settings into `conf.d/*.toml` and select machine-specific profiles
-in `config.local.toml` alongside `config.toml`.
+in `config.local.toml` alongside `config.toml`. For example, create
+`profiles/desktop.toml` and run the following commands.
+
+```sh
+fitz profiles list      # Mark active profiles
+fitz profiles status    # Active names only
+fitz profiles enable desktop
+fitz plan
+fitz apply
+```
+
+Use `fitz profiles disable desktop` to stop selecting it. Selection edits
+only the local include list. It never installs or removes software.
 
 Review `fitz plan --only installers` before enabling vendor scripts. Both
 apply and update can run downloaded code for missing tools. Use the vendor’s

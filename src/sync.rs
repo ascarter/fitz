@@ -103,6 +103,7 @@ pub fn sync(config: &Path) -> Result<()> {
     let mut ancestors = config.ancestors().skip(1);
     let root = loop {
         let Some(dir) = ancestors.next() else {
+            println!("Configuration is local (no Git checkout).");
             return Ok(());
         };
         if dir.join(".git").try_exists()? {
@@ -166,7 +167,9 @@ pub fn sync(config: &Path) -> Result<()> {
         "checkout changed during fetch"
     );
     check_clean(root)?;
+    let name = current_branch.trim_start_matches("refs/heads/");
     if old == new {
+        println!("Configuration on {name} is up to date ({:.8}).", old);
         return Ok(());
     }
     query(git(root).args(["merge-base", "--is-ancestor", &old, &new]))
@@ -187,7 +190,7 @@ pub fn sync(config: &Path) -> Result<()> {
         &new,
     ]))
     .context("fast-forwarding configuration")?;
-    println!("sync     {} {old} -> {new}", root.display());
+    println!("Updated configuration on {name} ({old:.8} -> {new:.8}).");
     ensure!(
         revision(root, "HEAD")? == new && branch(root)? == current_branch,
         "unexpected checkout after fast-forward"

@@ -18,6 +18,7 @@ pub struct Deployment {
     pub files: Vec<Mapping>,
     _fonts: crate::fonts::Fonts,
     pub brew: Brew,
+    pub apt: Vec<String>,
     pub dnf: Dnf,
     pub flatpak: Flatpaks,
 }
@@ -142,6 +143,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         _fonts: fonts,
         files,
         brew: packages.brew,
+        apt: packages.apt.into_iter().collect(),
         dnf: packages.dnf,
         flatpak: packages.flatpak,
     })

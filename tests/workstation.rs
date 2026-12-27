@@ -161,6 +161,9 @@ fn simulated_host() {
     let platform = match os.as_str() {
         "mac" => Platform::Macos,
         "fedora" => Platform::Fedora,
+        "ubuntu" => Platform::Ubuntu,
+        "debian" => Platform::Debian,
+        "raspbian" => Platform::Raspbian,
         _ => panic!(),
     };
     let request = env::var("TEST_ACTION").unwrap();
@@ -804,8 +807,13 @@ fn update_deploys_fetched_manifest_on_first_run() {
     h.simulated("mac", "no-sync", 0);
     assert!(!h.root.join("out").exists());
     let log = h.simulated("mac", "update", 0).0;
-    assert!(log.contains("sync ") && log.contains(" -> "));
+    assert!(log.contains("Updated configuration on main") && log.contains(" -> "));
     assert_eq!(h.read("out"), "updated");
+    assert!(
+        h.simulated("mac", "update", 0)
+            .0
+            .contains("on main is up to date")
+    );
     h.simulated("mac", "status", 0);
     assert_eq!(h.read("events"), "");
 }
@@ -1239,4 +1247,131 @@ fn failed_downloads_never_execute_and_installers_must_provide_the_command() {
         );
         h.simulated("mac", "plan", 1);
     }
+}
+
+#[test]
+fn profiles_preserve_other_settings_and_do_not_deploy() {
+    let h = Home::new();
+    h.put("dot files/config.toml", "");
+    h.put(
+        "dot files/profiles/dev.toml",
+        "[packages.brew]\neditor='latest'",
+    );
+    h.put("dot files/profiles/dev.local.toml", "invalid");
+    let cli = |args: &[&str], code| {
+        h.cli(
+            &[&["--config", "dot files/config.toml", "profiles"][..], args].concat(),
+            code,
+        )
+    };
+    let local = "dot files/config.local.toml";
+    let help = h.cli(&["profiles"], 0).0;
+    assert!(
+        help.contains("Usage: fitz profiles") && help.contains("status"),
+        "{help}"
+    );
+    assert_eq!(help, h.cli(&["profiles", "--help"], 0).0);
+    h.put("dot files/profiles/apps.toml", "");
+    assert_eq!(cli(&["list"], 0).0, "apps\ndev\n");
+    assert_eq!(cli(&["status"], 0).0, "");
+    cli(&["enable", "dev"], 0);
+    let added = h.read(local);
+    assert!(added.contains("profiles/dev.toml"));
+    cli(&["enable", "dev"], 0);
+    assert_eq!(added, h.read(local));
+    assert_eq!(cli(&["list"], 0).0, "apps\ndev (active)\n");
+    assert_eq!(cli(&["status"], 0).0, "dev\n");
+    h.put("dot files/work.toml", "");
+    h.put(local,"# local\ninclude=['work.toml', 'profiles/dev.toml'] # keep\n[packages.brew]\nother = 'latest'\n");
+    cli(&["disable", "dev"], 0);
+    let after = h.read(local);
+    for keep in ["# local", "work.toml", "# keep", "other = 'latest'"] {
+        assert!(after.contains(keep), "{after}");
+    }
+    cli(&["disable", "dev"], 0);
+    cli(&["enable", "../dev"], 1);
+    h.put("dot files/profiles/bad.toml", "broken");
+    cli(&["enable", "bad"], 1);
+    assert_eq!(h.read(local), after);
+    h.put("dot files/config.toml", "include=['profiles/dev.toml']");
+    assert!(cli(&["disable", "dev"], 1).1.contains("another include"));
+    assert_eq!(h.read(local), after);
+    assert_eq!(h.read("events"), "");
+    fs::remove_file(h.root.join(local)).unwrap();
+    symlink("work.toml", h.root.join(local)).unwrap();
+    cli(&["enable", "dev"], 1);
+    assert_eq!(h.read("dot files/work.toml"), "");
+}
+
+#[test]
+fn apt_inventory_install_update_and_failure() {
+    for host in ["ubuntu", "debian", "raspbian"] {
+        let h = Home::new();
+        h.put("dot files/fitz.toml","[packages.apt]\nalpha='latest'\nbeta='latest'\ncommon='latest'\n[packages.dnf]\nwrong='latest'");
+        h.put("inventory","alpha\tarm64\tinstalled\nbeta\tarm64\tconfig-files\nbeta\tamd64\tinstalled\ncommon\tall\tinstalled\n");
+        h.stub("dpkg", "test \"$1\" = --print-architecture; echo arm64");
+        h.stub(
+            "dpkg-query",
+            r#"test "$1" = -W
+/bin/cat "$HOME/inventory""#,
+        );
+        h.stub(
+            "sudo",
+            r#"echo "$*" >> "$HOME/events"
+case "$*" in
+ 'apt-get update --error-on=any'|'apt-get upgrade -y') ;;
+ 'apt-get install -y --no-remove -- beta') printf 'beta\tarm64\tinstalled\n' >> "$HOME/inventory" ;;
+ *) exit 99 ;;
+esac"#,
+        );
+        let plan = h.simulated(host, "plan", 0).0;
+        assert!(
+            plan.contains("install  apt beta")
+                && !plan.contains("alpha")
+                && !plan.contains("wrong")
+        );
+        h.simulated(host, "status", 1);
+        h.simulated(host, "apply --only files", 0);
+        assert_eq!(h.read("events"), "");
+        h.simulated(host, "apply", 0);
+        h.simulated(host, "apply", 0);
+        h.simulated(host, "status", 0);
+        assert_eq!(
+            h.read("events"),
+            "apt-get update --error-on=any\napt-get install -y --no-remove -- beta\n"
+        );
+        h.put("events", "");
+        let log = h.simulated(host, "no-sync", 0).0;
+        assert!(log.contains("sync skipped") && log.contains("up to date"));
+        assert_eq!(
+            h.read("events"),
+            "apt-get update --error-on=any\napt-get upgrade -y\n"
+        );
+        h.stub("sudo", "exit 22");
+        h.simulated(host, "update", 1);
+        h.stub("dpkg-query", "exit 1");
+        h.simulated(host, "plan", 1);
+        h.put("dot files/fitz.toml", "[packages.apt]\n'--bad'='latest'");
+        assert!(h.simulated(host, "apply", 1).1.contains("invalid Debian"));
+    }
+}
+
+#[test]
+fn only_clean_plans_report_no_changes() {
+    let h = Home::new();
+    h.put("dot files/fitz.toml", "[packages.brew]\nalpha='latest'");
+    let message = "No changes needed.";
+    assert!(h.simulated("mac", "plan", 0).0.contains(message));
+    assert!(
+        h.simulated("mac", "plan --only files", 0)
+            .0
+            .contains(message)
+    );
+    for action in ["apply", "status"] {
+        assert!(!h.simulated("mac", action, 0).0.contains(message));
+    }
+    h.put("dot files/fitz.toml", "[packages.brew]\nbeta='latest'");
+    assert!(!h.simulated("mac", "plan", 0).0.contains(message));
+    h.stub("brew", "exit 1");
+    assert!(!h.simulated("mac", "plan", 1).0.contains(message));
 }
