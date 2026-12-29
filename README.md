@@ -50,11 +50,12 @@ backup=$(mktemp "$bin.backup.XXXXXX") &&
 Run `fitz plan` before applying changes. To roll back, restore the saved
 binary with `cp -p "$backup" "$bin"` and use a compatible configuration.
 
-### Moving to 0.4.0
+### Moving to 0.4.1
 
-Upgrade Fitz before pulling a configuration that declares `[packages.apt]`,
-even on macOS or Fedora. Earlier versions reject that table. With standalone
-0.3.1, run `fitz self update` and confirm `fitz --version` before switching.
+Upgrade Fitz before pulling a configuration with RPM `gpgkey` declarations,
+even on macOS. Versions before 0.4.1 reject that field. Versions before
+0.4.0 also reject `[packages.apt]`. With standalone Fitz 0.3.1 or newer,
+run `fitz self update` and confirm `fitz --version` before switching.
 
 ## Shell completion
 
