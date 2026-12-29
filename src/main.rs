@@ -1,3 +1,5 @@
+mod completion;
+
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use fitz_cli::{Action, Platform, Scope, run};
@@ -104,9 +106,7 @@ fn group_help(name: &str) -> anyhow::Result<bool> {
 fn execute(cli: Cli) -> anyhow::Result<bool> {
     let (action, selection) = match cli.command {
         Commands::Completion { shell } => {
-            let mut command = Cli::command();
-            let name = command.get_name().to_owned();
-            clap_complete::generate(shell, &mut command, name, &mut std::io::stdout());
+            completion::generate(shell)?;
             return Ok(true);
         }
         Commands::Init => {

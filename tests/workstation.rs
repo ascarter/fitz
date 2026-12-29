@@ -1712,3 +1712,92 @@ fn scripts_follow_manifest_selection_and_reject_linked_script_roots() {
         assert!(h.cli(action, 1).1.contains("real scripts directory"));
     }
 }
+
+#[test]
+fn generated_shell_completions_query_the_current_checkout_on_demand() {
+    let h = Home::new();
+    // Generate once before any names exist. Use the real Fitz CLI for lookup.
+    for shell in ["bash", "zsh"] {
+        let program = format!("/bin/{shell}");
+        if !std::path::Path::new(&program).exists() {
+            continue;
+        }
+        h.put(shell, &h.cli(&["completion", shell], 0).0);
+    }
+    h.put("alt/config.toml", "");
+    h.put(
+        "alt/config.local.toml",
+        "include = [\"profiles/desktop.toml\"]\n",
+    );
+    h.put("alt/profiles/desktop.toml", "");
+    h.put("alt/profiles/server.toml", "");
+    for name in ["setup/git", "setup/with space"] {
+        h.put(
+            &format!("alt/scripts/{name}"),
+            "#!/bin/sh\necho ran >> \"$HOME/events\"\n",
+        );
+        fs::set_permissions(
+            h.root.join("alt/scripts").join(name),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    h.put("alt/scripts/readme", "ignored");
+    symlink(env!("CARGO_BIN_EXE_fitz"), h.bin.join("fitz")).unwrap();
+    for shell in ["bash", "zsh"] {
+        if !h.root.join(shell).exists() {
+            continue;
+        }
+        let mut cmd = h.cmd(Command::new(format!("/bin/{shell}")));
+        let (setup, expected) = if shell == "bash" {
+            (
+                r#"
+source ./bash
+set -u
+complete_names() {
+    COMP_WORDS=(fitz "$@" "")
+    COMP_CWORD=$(($# + 1))
+    _fitz fitz "" ""
+    printf '%s\n' "${COMPREPLY[@]}"
+}
+"#,
+                "setup/git\nsetup/with\\ space\n",
+            )
+        } else {
+            (
+                r#"
+compdef() { :; }
+compadd() { shift; printf '%s\n' "$@"; }
+source ./zsh
+complete_names() {
+    words=(fitz "$@" "")
+    CURRENT=$#words
+    PREFIX=''
+    _fitz
+}
+"#,
+                "setup/git\nsetup/with space\n",
+            )
+        };
+        let report = cmd
+            .arg("-c")
+            .arg(format!(
+                r#"{setup}
+FITZ_CONFIG=alt/config.toml complete_names script run
+complete_names --config '~/alt/config.toml' script run
+complete_names profiles --config=alt/config.toml enable
+complete_names profiles disable --config alt/config.toml
+"#
+            ))
+            .output()
+            .unwrap();
+        let (stdout, stderr) = checked(report, 0);
+        assert_eq!(
+            stdout,
+            format!("{expected}{expected}server\ndesktop\n"),
+            "{shell}: {stderr}"
+        );
+        assert!(stderr.is_empty(), "{stderr}");
+    }
+    assert_eq!(h.read("events"), "");
+}

@@ -105,7 +105,12 @@ for each selected manager and applies your configuration.
 ## Shell completion
 
 For Zsh, add `source <(fitz completion zsh)` after `compinit` in `.zshrc`.
-Run `fitz completion --help` for other shells.
+For Bash, add `eval "$(fitz completion bash)"` to `.bashrc`.
+Reload the generated completion once after upgrading. Both shells look up
+executable names for `fitz script run` when you press Tab. They suggest
+inactive profiles for `fitz profiles enable` and active ones for
+`fitz profiles disable`. The lookup honors the selected configuration
+and never runs the scripts. Run `fitz completion --help` for other shells.
 
 See the [configuration guide](CONFIGURATION.md) for package sources,
 file rules and configuration discovery, or browse the [examples](examples/).
