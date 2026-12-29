@@ -142,14 +142,21 @@ pub fn apply(f: &Flatpaks) -> Result<()> {
         ensure!(todo.remotes.is_empty(), "could not verify Flatpak remotes");
     }
     for app in &todo.apps {
-        run(Command::new("flatpak").args(["install", "--user", "--app", &app.remote, &app.id]))?;
+        run(Command::new("flatpak").args([
+            "install",
+            "--user",
+            "--assumeyes",
+            "--app",
+            &app.remote,
+            &app.id,
+        ]))?;
     }
     Ok(())
 }
 
 pub fn upgrade() -> Result<()> {
     if available("flatpak") {
-        run(Command::new("flatpak").args(["update", "--user"]))?;
+        run(Command::new("flatpak").args(["update", "--user", "--assumeyes"]))?;
     }
     Ok(())
 }

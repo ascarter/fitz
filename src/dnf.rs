@@ -2,11 +2,16 @@
 //! Inspection never fetches metadata or invokes sudo.
 use crate::source::{fetch, https, needed, valid_endpoint, value};
 use crate::{
-    model::{Dnf, Repo, Report, identifier},
-    process::{available, digest, query, run},
+    model::{Dnf, Repo, Report, SigningKey, identifier},
+    process::{available, capture, digest, query, run},
 };
 use anyhow::{Context, Result, ensure};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    process::Command,
+};
 
 fn validate(f: &Dnf) -> Result<()> {
     for name in f.packages.iter().chain(&f.groups) {
@@ -30,6 +35,15 @@ fn validate(f: &Dnf) -> Result<()> {
         );
     }
     for rpm in &f.rpms {
+        if let Some(key) = &rpm.gpgkey {
+            ensure!(
+                https(&key.url)
+                    && matches!(key.fingerprint.len(), 40 | 64)
+                    && key.fingerprint.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid RPM signing key URL or fingerprint for {}",
+                rpm.name
+            );
+        }
         let valid_hash = rpm
             .sha256
             .as_ref()
@@ -94,19 +108,51 @@ fn pending(f: &Dnf, report: &mut Report) -> Result<Dnf> {
         .map(|line| line.split_once('\t').context("invalid RPM inventory"))
         .collect::<Result<Vec<_>>>()?;
     let has = |name: &str| rows.iter().any(|(n, _)| *n == name);
-    for name in &f.packages {
-        if needed(report, has(name), "dnf", name) {
-            todo.packages.push(name.clone());
+    // Source enrollment may require a separate plugin transaction.
+    let mut sources = Report::default();
+    for repo in &f.repos {
+        if needed(
+            &mut sources,
+            repo_present(&repo.id, repo.expected_url.as_deref(), None)?,
+            "repo",
+            &repo.id,
+        ) {
+            todo.repos.push(repo.clone())
         }
     }
+    for project in &f.copr {
+        if needed(&mut sources, copr_present(project)?, "copr", project) {
+            todo.copr.push(project.clone())
+        }
+    }
+    let needs_plugins = (!todo.repos.is_empty() || !todo.copr.is_empty()) && !has("dnf5-plugins");
+    if needs_plugins {
+        report.changes.push("install  dnf dnf5-plugins".into());
+        todo.packages.push("dnf5-plugins".into());
+    }
+    report.merge(sources);
     for rpm in &f.rpms {
-        if needed(
-            report,
-            rows.contains(&(rpm.name.as_str(), rpm.arch.as_str())),
-            "rpm",
-            &rpm.name,
-        ) {
+        let installed = rows.contains(&(rpm.name.as_str(), rpm.arch.as_str()));
+        if !installed && let Some(key) = &rpm.gpgkey {
+            ensure!(
+                available("gpg") && available("rpmkeys"),
+                "{} requires gpg and rpmkeys for signature verification",
+                rpm.name
+            );
+            report
+                .changes
+                .push(format!("verify   {} signer {}", rpm.name, key.fingerprint));
+        }
+        if needed(report, installed, "rpm", &rpm.name) {
             todo.rpms.push(rpm.clone())
+        }
+    }
+    for name in &f.packages {
+        if needs_plugins && name == "dnf5-plugins" {
+            continue;
+        }
+        if needed(report, has(name), "dnf", name) {
+            todo.packages.push(name.clone());
         }
     }
     if !f.groups.is_empty() {
@@ -131,28 +177,6 @@ fn pending(f: &Dnf, report: &mut Report) -> Result<Dnf> {
                 todo.groups.push(group.clone())
             }
         }
-    }
-    for repo in &f.repos {
-        if needed(
-            report,
-            repo_present(&repo.id, repo.expected_url.as_deref(), None)?,
-            "repo",
-            &repo.id,
-        ) {
-            todo.repos.push(repo.clone())
-        }
-    }
-    for project in &f.copr {
-        if needed(report, copr_present(project)?, "copr", project) {
-            todo.copr.push(project.clone())
-        }
-    }
-    if (!todo.repos.is_empty() || !todo.copr.is_empty())
-        && !has("dnf5-plugins")
-        && !f.packages.iter().any(|p| p == "dnf5-plugins")
-    {
-        report.changes.push("install  dnf dnf5-plugins".into());
-        todo.packages.push("dnf5-plugins".into());
     }
     Ok(todo)
 }
@@ -198,6 +222,77 @@ fn add_repo(repo: &Repo) -> Result<()> {
     );
     Ok(())
 }
+// Use a private GnuPG home for binary keys and multi-key vendor bundles.
+// Only the pinned public certificate enters the temporary RPM keyring.
+fn verify_signer(key: &SigningKey, file: &Path, dir: &Path) -> Result<()> {
+    let source = dir.join("vendor.key");
+    let cert = dir.join("vendor.asc");
+    let db = dir.join("rpmdb");
+    fetch(&key.url, &source)?;
+    let gpg = || {
+        let mut cmd = Command::new("gpg");
+        cmd.args(["--no-options", "--batch", "--no-autostart", "--homedir"])
+            .arg(dir);
+        cmd
+    };
+    query(gpg().arg("--import").arg(&source))?;
+    query(
+        gpg()
+            .arg("--armor")
+            .arg("--output")
+            .arg(&cert)
+            .arg("--export")
+            .arg(&key.fingerprint),
+    )?;
+    ensure!(
+        cert.is_file() && cert.metadata()?.len() > 0,
+        "expected fingerprint {} absent from {}",
+        key.fingerprint,
+        key.url
+    );
+    let isolated = || {
+        let mut cmd = Command::new("rpmkeys");
+        cmd.args(["--define", "_keyring rpmdb", "--dbpath"])
+            .arg(&db);
+        cmd
+    };
+    query(isolated().arg("--import").arg(&cert))?;
+    let keys = query(isolated().arg("--list"))?;
+    let mut fingerprints = keys.lines().filter_map(|s| s.split_whitespace().next());
+    ensure!(
+        fingerprints
+            .next()
+            .is_some_and(|v| v.eq_ignore_ascii_case(&key.fingerprint))
+            && fingerprints.next().is_none(),
+        "unexpected primary signing key from {}",
+        key.url
+    );
+    let check = ["--define", "_pkgverify_level all", "--checksig"];
+    query(isolated().args(check).arg(file)).context("RPM failed pinned signature verification")?;
+    if !capture(Command::new("rpmkeys").args(check).arg(file))?
+        .status
+        .success()
+    {
+        eprint!(
+            "Trust RPM key {} from {} system-wide? [y/N] ",
+            key.fingerprint, key.url
+        );
+        io::stderr().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        ensure!(
+            matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+            "RPM key import declined"
+        );
+        run(Command::new("sudo")
+            .args(["rpmkeys", "--import"])
+            .arg(&cert))?;
+        query(Command::new("rpmkeys").args(check).arg(file))
+            .context("system RPM verification failed after key import")?;
+    }
+    Ok(())
+}
+
 pub fn apply(f: &Dnf) -> Result<()> {
     let mut todo = pending(f, &mut Report::default())?;
     if todo == Dnf::default() {
@@ -239,9 +334,20 @@ pub fn apply(f: &Dnf) -> Result<()> {
             id == format!("{}.{}", rpm.name, rpm.arch),
             "unexpected RPM identity {id}"
         );
-        run(dnf()
-            .args(["--setopt=localpkg_gpgcheck=True", "install"])
-            .arg(&file))?;
+        let mut install = dnf();
+        install.args(["--setopt=localpkg_gpgcheck=True", "install"]);
+        if let Some(key) = &rpm.gpgkey {
+            verify_signer(key, &file, tmp.path())
+                .with_context(|| format!("verifying {}", rpm.name))?;
+            // Never auto-accept repository key imports while resolving dependencies.
+            if capture(Command::new("rpm").args(["-U", "--test"]).arg(&file))?
+                .status
+                .success()
+            {
+                install.args(["--disable-repo=*", "-y"]);
+            }
+        }
+        run(install.arg(&file))?;
     }
     let strict = f
         .repos

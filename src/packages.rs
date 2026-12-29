@@ -83,6 +83,7 @@ struct DnfPackage {
     arch: Option<String>,
     url: Option<String>,
     sha256: Option<String>,
+    gpgkey: Option<SigningKey>,
 }
 
 #[derive(Default, Deserialize)]
@@ -206,6 +207,10 @@ impl Resolver {
                         pkg.sha256.is_none() || pkg.url.is_some(),
                         "{at}: sha256 requires url"
                     );
+                    ensure!(
+                        pkg.gpgkey.is_none() || pkg.url.is_some(),
+                        "{at}: gpgkey requires an RPM url"
+                    );
                     let request = if let Some(url) = pkg.url {
                         ensure!(
                             !name.starts_with('@'),
@@ -216,6 +221,7 @@ impl Resolver {
                             url,
                             arch: ARCH.into(),
                             sha256: pkg.sha256,
+                            gpgkey: pkg.gpgkey,
                         })
                     } else {
                         Request::Dnf(name.clone())

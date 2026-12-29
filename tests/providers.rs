@@ -173,7 +173,10 @@ printf 'enabled = 1\npkg_gpgcheck = 1\nsslverify = 1\nbaseurl = https://example.
     assert_eq!(s.events(), "");
     s.run("fedora/update", 0);
     let events = s.events();
-    assert_eq!(events, "dnf upgrade --refresh\nflatpak update --user\n");
+    assert_eq!(
+        events,
+        "dnf upgrade --refresh\nflatpak update --user --assumeyes\n"
+    );
     for remote in [
         "http://example.org/apps user",
         "https://example.org/apps user,no-gpg-verify",

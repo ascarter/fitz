@@ -426,10 +426,24 @@ esac"#,
  remotes) if [ -f "$HOME/remote" ]; then echo "apps https://example.org/apps"; fi ;;
  list) if [ -f "$HOME/app" ]; then /bin/cat "$HOME/app"; fi ;;
  remote-add) echo remote >>"$HOME/events"; : > "$HOME/remote" ;;
- install) test -f "$HOME/remote"; echo flatpak >>"$HOME/events"; echo 'org.example.Editor apps' >"$HOME/app" ;;
+ install) test "$*" = "install --user --assumeyes --app apps org.example.Editor"; test -f "$HOME/remote"; echo flatpak >>"$HOME/events"; echo 'org.example.Editor apps' >"$HOME/app" ;;
  *) exit 33 ;;
 esac"#);
-    h.simulated("fedora", "plan", 0);
+    let plan = h.simulated("fedora", "plan", 0).0;
+    let expected = [
+        "dnf dnf5-plugins",
+        "repo vendor",
+        "copr team/editor",
+        "dnf beta",
+        "group tools",
+        "flatpak-remote apps",
+        "flatpak org.example.Editor",
+    ];
+    let actions: Vec<_> = plan
+        .lines()
+        .filter_map(|line| line.strip_prefix("install  "))
+        .collect();
+    assert_eq!(actions, expected);
     assert_eq!(h.read("events"), "");
     h.simulated("fedora", "apply", 0);
     let log = h.read("events");
@@ -1395,4 +1409,138 @@ fn only_clean_plans_report_no_changes() {
     assert!(!h.simulated("mac", "plan", 0).0.contains(message));
     h.stub("brew", "exit 1");
     assert!(!h.simulated("mac", "plan", 1).0.contains(message));
+}
+
+#[test]
+fn plan_orders_vendor_rpms_before_dependent_packages_and_then_installers_and_files() {
+    let h = Home::new();
+    h.put(
+        "dot files/fitz.toml",
+        &format!(
+            r#"
+[packages.dnf]
+vendor-cli="latest"
+vendor={{arch="{}",url="https://example.org/vendor.rpm"}}
+[installers.editor]
+url="https://example.org/editor"
+[[files]]
+mode="link"
+source="extras/skill"
+target="~/example"
+"#,
+            env::consts::ARCH
+        ),
+    );
+    let plan = h.simulated("fedora", "plan", 0).0;
+    let mut lines = plan.lines().filter(|line| {
+        line.starts_with("install  ")
+            || line.starts_with("run      ")
+            || line.starts_with("link     ")
+    });
+    for expected in [
+        "install  rpm vendor",
+        "install  dnf vendor-cli",
+        "run      installer editor",
+        "link     ~/example",
+    ] {
+        assert!(lines.next().unwrap().starts_with(expected), "{plan}");
+    }
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn pinned_rpm_requires_a_matching_signer_and_explicit_trust() {
+    let h = Home::new();
+    let pin = "1234567890ABCDEF1234567890ABCDEF12345678";
+    let manifest = format!(
+        r#"[packages.dnf.vendor]
+url="https://example.org/vendor.rpm"
+gpgkey={{url="https://example.org/key",fingerprint="{pin}"}}
+"#
+    );
+    let set = |text: &str| h.put("dot files/fitz.toml", text);
+    for bad in [
+        manifest.replace(pin, "1234"),
+        manifest.replace("https://example.org/key", "http://example.org/key"),
+        manifest.replace("url=\"https://example.org/vendor.rpm\"", ""),
+    ] {
+        set(&bad);
+        h.simulated("fedora", "plan", 1);
+    }
+    set(&manifest);
+    h.stub("curl", r#"echo fetch >> "$HOME/events"; echo fake > "$9""#);
+    h.stub(
+        "rpm",
+        &format!(
+            r#"case "$1" in
+    -qa) if [ -f "$HOME/vendor" ]; then printf 'vendor\t{}\n'; fi ;;
+    -qp) printf 'vendor.{}' ;;
+    -U) test "$2" = --test; test ! -f "$HOME/deps" ;;
+    *) exit 91 ;;
+esac"#,
+            env::consts::ARCH,
+            env::consts::ARCH
+        ),
+    );
+    h.stub(
+        "gpg",
+        r#"case "$6" in
+    --import) ;;
+    --armor) test "$7" = --output; echo key > "$8" ;;
+    *) exit 92 ;;
+esac"#,
+    );
+    h.stub("rpmkeys",r#"test "$1" = --define
+if [ "$2" = "_keyring rpmdb" ]; then
+    test "$3" = --dbpath
+    case "$5" in
+        --import) exit 0 ;;
+        --list) /bin/cat "$HOME/keys"; exit 0 ;;
+        --define) test "$6" = "_pkgverify_level all"; test "$7" = --checksig; test -e "$HOME/valid"; exit 0 ;;
+    esac
+fi
+test "$2" = "_pkgverify_level all"
+test -e "$HOME/trusted""#);
+    h.stub(
+        "sudo",
+        r#"echo "$*" >> "$HOME/events"
+if [ "$1 $2" = "dnf makecache" ]; then exit 0; fi
+test "$1 $2 $3" = 'dnf --setopt=localpkg_gpgcheck=True install'
+: > "$HOME/vendor""#,
+    );
+    let plan = h.simulated("fedora", "plan", 0).0;
+    assert!(plan.find(pin).unwrap() < plan.find("install  rpm vendor").unwrap());
+    assert_eq!(h.read("events"), "");
+    for bad in ["wrong".to_owned(), format!("{pin}\nextra")] {
+        h.put("keys", &bad);
+        assert!(
+            h.simulated("fedora", "apply", 1)
+                .1
+                .contains("unexpected primary signing key")
+        );
+    }
+    h.put("keys", &pin.to_lowercase());
+    assert!(
+        h.simulated("fedora", "apply", 1)
+            .1
+            .contains("pinned signature")
+    );
+    h.put("valid", "");
+    assert!(
+        h.simulated("fedora", "apply", 1)
+            .1
+            .contains("import declined")
+    );
+    assert!(h.read("events").lines().all(|l| l == "fetch"));
+    h.put("trusted", "");
+    h.simulated("fedora", "apply", 0);
+    let events = h.read("events");
+    assert!(events.contains("install --disable-repo=* -y "));
+    h.simulated("fedora", "apply", 0);
+    assert_eq!(h.read("events"), events);
+    fs::remove_file(h.root.join("vendor")).unwrap();
+    h.put("deps", "");
+    h.put("events", "");
+    h.simulated("fedora", "apply", 0);
+    assert!(!h.read("events").contains("-y"));
 }

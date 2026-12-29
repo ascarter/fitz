@@ -170,9 +170,41 @@ Use `"@group-id"` for DNF groups. A DNF package with a direct HTTPS
 `url` uses a vendor RPM. Its name and architecture must match the request
 and host. Optional `sha256` checks the downloaded bytes. RPM signature
 verification is required even with a digest. External downloads require
-curl. Privileged DNF commands use sudo and retain native prompts.
+curl. Privileged DNF commands use sudo.
+
+To pin a vendor signer, add a public key URL and full primary fingerprint
+to a direct RPM declaration. Verify both with the publisher first.
+
+```toml
+[packages.dnf.1password]
+arch = "x86_64"
+url = "https://downloads.1password.com/linux/rpm/stable/x86_64/1password-latest.rpm"
+gpgkey = { url = "https://downloads.1password.com/linux/keys/1password.asc", fingerprint = "3FEF9748469ADBE15DA7CA80AC2D62742012EA22" }
+```
+
+This requires GnuPG and rpmkeys. Fitz verifies the RPM against the pinned
+key in a temporary database before asking to import it system-wide if
+needed. Declining or closing stdin stops deployment. Imported keys remain
+trusted for future RPM transactions. If verification fails, check for key
+rotation with the vendor before changing the fingerprint.
+
+For a pinned RPM that passes an RPM test transaction, Fitz disables all
+repositories and confirms the local install automatically. If dependencies
+require repositories, DNF retains its prompts. Repository enrollment and
+ordinary DNF transactions also retain their prompts.
+
+The plan lists pending work in apply order. On Fedora, Fitz installs
+`dnf5-plugins` first if source setup requires it, then adds repositories
+and COPRs, installs vendor RPMs and refreshes metadata before installing
+ordinary DNF packages and groups. This lets a vendor RPM provide the
+repository for a companion CLI. Flatpak remotes precede their applications.
+Vendor scripts and file deployment follow package installation.
 
 Flatpak operates in user scope. Each application names a declared remote.
+Install and update use `--assumeyes` to accept application permissions,
+required runtimes and Flatpak’s preferred responses without pausing.
+Review the selected applications before applying. Adding a remote remains
+a separate step without automatic confirmation.
 An existing Flatpak installation works independently of DNF. Declare the
 `flatpak` DNF package to install the executable if needed.
 
@@ -359,4 +391,4 @@ A file-only update still synchronizes Git and skips package managers.
 | Homebrew | `brew update` followed by `brew upgrade` |
 | APT | `sudo apt-get update --error-on=any` followed by `sudo apt-get upgrade -y` |
 | DNF | `sudo dnf upgrade --refresh` |
-| Flatpak | `flatpak update --user` if available |
+| Flatpak | `flatpak update --user --assumeyes` if available |

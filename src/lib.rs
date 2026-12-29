@@ -67,13 +67,14 @@ impl Platform {
 }
 
 fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>) {
-    let (mut report, states) = files::inspect(&deploy.files, diff);
-    report.merge(installers::inspect(&deploy.installers));
-    report.merge(apt::inspect(&deploy.apt));
+    let mut report = apt::inspect(&deploy.apt);
     report.merge(brew::inspect(&deploy.brew));
     let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
     report.merge(packages);
     report.merge(flatpak::inspect(&deploy.flatpak, installing_flatpak));
+    report.merge(installers::inspect(&deploy.installers));
+    let (files, states) = files::inspect(&deploy.files, diff);
+    report.merge(files);
     (report, states)
 }
 

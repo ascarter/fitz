@@ -88,8 +88,16 @@ pub struct Repo {
     pub expected_url: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SigningKey {
+    pub url: String,
+    pub fingerprint: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rpm {
+    pub gpgkey: Option<SigningKey>,
     pub name: String,
     pub url: String,
     pub arch: String,
