@@ -12,7 +12,15 @@ unset FITZ_CONFIG FITZ_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_BIN_HOME
 echo 'Create a temporary manifest and add the example files'
 "$exe" init
 root=$HOME/.config/fitz
-cp -R examples/config examples/conf.d examples/config.toml "$root/"
+cp -R examples/config examples/conf.d examples/profiles examples/config.toml "$root/"
+echo 'Select the optional desktop profile without installing packages'
+"$exe" profiles status >"$tmp/initial"
+test ! -s "$tmp/initial"
+"$exe" profiles enable desktop
+test "$("$exe" profiles status)" = desktop
+"$exe" profiles disable desktop
+"$exe" profiles status >"$tmp/disabled"
+test ! -s "$tmp/disabled"
 echo 'Preview one link and one copy'
 "$exe" plan --only files
 echo 'Deploy them in the temporary home'
