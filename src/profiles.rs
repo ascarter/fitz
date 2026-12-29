@@ -73,9 +73,6 @@ pub fn run(explicit: Option<&Path>, command: Command) -> Result<()> {
         Command::Enable { name } => (name, true),
         Command::Disable { name } => (name, false),
     };
-    let profile = profiles
-        .get(&name)
-        .with_context(|| format!("unknown profile {name:?}. Run fitz profiles list"))?;
     let local = root.join("config.local.toml");
     let exists = local.try_exists()?;
     ensure!(
@@ -100,12 +97,15 @@ pub fn run(explicit: Option<&Path>, command: Command) -> Result<()> {
     let selected =
         |v: &toml_edit::Value| v.as_str().is_some_and(|s| Path::new(s) == Path::new(&file));
     let direct = includes.iter().any(selected);
+    let profile = profiles.get(&name);
+    ensure!(
+        profile.is_some() || (!enable && direct && config::missing_profile(root, &file)?),
+        "unknown profile {name:?}. Run fitz profiles list"
+    );
+    let active = |m: &config::Loaded| Some(&m.origin) == profile;
     let state = if enable { "enabled" } else { "disabled" };
     if enable && !direct {
-        if config::load(entry.clone())?
-            .iter()
-            .any(|m| &m.origin == profile)
-        {
+        if config::load(entry.clone())?.iter().any(active) {
             println!("{name} is already enabled by another include.");
             return Ok(());
         }
@@ -116,7 +116,7 @@ pub fn run(explicit: Option<&Path>, command: Command) -> Result<()> {
     let updated = doc.to_string();
     let loaded = config::load_with_local(entry.clone(), Some(toml::from_str(&updated)?))?;
     ensure!(
-        loaded.iter().any(|m| &m.origin == profile) == enable,
+        loaded.iter().any(active) == enable,
         "{name} is enabled by another include. Review shared manifests and wildcard includes"
     );
     if direct == enable {

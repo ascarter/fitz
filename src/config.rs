@@ -214,6 +214,34 @@ fn includes(base: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
     Ok(matches)
 }
 
+// A profile removed from the repository must not block an existing machine's
+// local selection. Only literal, valid profile names are eligible; unsafe
+// paths, symlinks, permission errors and invalid manifests remain errors.
+pub(crate) fn missing_profile(base: &Path, pattern: &str) -> Result<bool> {
+    let Some(name) = pattern
+        .strip_prefix("profiles/")
+        .and_then(|file| file.strip_suffix(".toml"))
+    else {
+        return Ok(false);
+    };
+    if !crate::model::identifier(name) || name.ends_with(".local") {
+        return Ok(false);
+    }
+    let dir = base.join("profiles");
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if !meta.is_dir() => return Ok(false),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    }
+    let file = base.join(pattern);
+    match fs::symlink_metadata(&file) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
+    }
+}
+
 pub struct Loaded {
     pub origin: PathBuf,
     pub base: PathBuf,
@@ -271,6 +299,17 @@ impl Loader {
         self.active.push(path.clone());
         for pattern in &manifest.include {
             let origin = || format!("{} include {pattern:?}", path.display());
+            let local = self
+                .fragments
+                .as_ref()
+                .is_some_and(|dir| path == dir.with_file_name("config.local.toml"));
+            if local && missing_profile(&base, pattern).with_context(origin)? {
+                eprintln!(
+                    "warning: {}: ignoring missing profile {pattern:?}",
+                    path.display()
+                );
+                continue;
+            }
             for child in includes(&base, pattern).with_context(origin)? {
                 self.visit(child).with_context(origin)?;
             }

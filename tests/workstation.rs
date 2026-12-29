@@ -1339,6 +1339,77 @@ fn profiles_preserve_other_settings_and_do_not_deploy() {
 }
 
 #[test]
+fn removed_local_profiles_warn_and_do_not_block_other_selections() {
+    let h = Home::new();
+    let local = "dot files/config.local.toml";
+    let cli = |args: &[&str], code| {
+        h.cli(
+            &[&["--config", "dot files/config.toml", "profiles"][..], args].concat(),
+            code,
+        )
+    };
+    h.put("dot files/config.toml", "");
+    h.put("dot files/profiles/dev.toml", "");
+    let selection = "include=['profiles/retired.toml', 'profiles/dev.toml']";
+    h.put(local, selection);
+    let (list, warning) = cli(&["list"], 0);
+    assert_eq!(list, "dev (active)\n");
+    assert!(warning.contains("ignoring missing profile") && warning.contains("retired.toml"));
+    assert_eq!(cli(&["status"], 0).0, "dev\n");
+    for action in ["plan", "status", "apply", "no-sync"] {
+        let (_, warning) = h.simulated_at("mac", action, 0, "config.toml");
+        assert!(warning.contains("ignoring missing profile"), "{warning}");
+    }
+    assert_eq!(h.read(local), selection);
+    h.put("dot files/profiles/new.toml", "");
+    cli(&["enable", "new"], 0);
+    assert_eq!(cli(&["status"], 0).0, "dev\nnew\n");
+    cli(&["disable", "dev"], 0);
+    assert_eq!(cli(&["status"], 0).0, "new\n");
+    cli(&["enable", "retired"], 1);
+    cli(&["disable", "retired"], 0);
+    assert_eq!(cli(&["status"], 0), ("new\n".into(), String::new()));
+    let cleaned = h.read(local);
+    assert!(!cleaned.contains("retired"));
+    assert!(
+        cli(&["disable", "retired"], 1)
+            .1
+            .contains("unknown profile")
+    );
+    assert_eq!(h.read(local), cleaned);
+
+    // Existing but malformed, non-regular or unsafe profiles are not ignored.
+    h.put(local, "include=['profiles/bad.toml']");
+    h.put("dot files/profiles/bad.toml", "invalid");
+    cli(&["list"], 1);
+    fs::remove_file(h.repo.join("profiles/bad.toml")).unwrap();
+    symlink("does-not-exist", h.repo.join("profiles/bad.toml")).unwrap();
+    cli(&["list"], 1);
+
+    cli(&["disable", "bad"], 1);
+    assert_eq!(h.read(local), "include=['profiles/bad.toml']");
+
+    for include in [
+        "missing.toml",
+        "profiles/private.local.toml",
+        "profiles/../missing.toml",
+    ] {
+        h.put(local, &format!("include=['{include}']"));
+        cli(&["list"], 1);
+    }
+    h.put(local, "");
+    h.put("dot files/config.toml", "include=['profiles/retired.toml']");
+    cli(&["list"], 1);
+    h.put("dot files/config.toml", "");
+    fs::remove_dir_all(h.repo.join("profiles")).unwrap();
+    h.put(local, "include=['profiles/retired.toml']");
+    assert!(cli(&["list"], 0).1.contains("ignoring missing profile"));
+    cli(&["disable", "retired"], 0);
+    assert!(!h.read(local).contains("retired"));
+    assert_eq!(h.read("events"), "");
+}
+
+#[test]
 fn apt_inventory_install_update_and_failure() {
     for host in ["ubuntu", "debian", "raspbian"] {
         let h = Home::new();

@@ -1,8 +1,8 @@
 # Configuring Fitz
 
 Start with a single `config.toml` or organize your declarations by topic.
-The [example configuration](examples/) uses a shared package list and
-separate files for desktop applications and editor settings.
+The [example configuration](examples/) loads shared packages and editor
+settings by default. Desktop applications are an optional profile.
 
 ## Configuration discovery
 
@@ -39,9 +39,10 @@ ghostty = "latest"
 Explicit includes are depth-first in list order. One `*` in the final
 filename component matches files in lexical order, excluding hidden names
 unless the pattern starts with a dot. A glob can match zero files. Missing
-directories, missing literal files, cycles and nesting beyond 64 files
-are errors. Repeated files are read once. Identical applicable declarations
-coalesce and conflicts report their origins. There is no override order.
+directories, missing literal files (except missing local profile selections
+below), cycles and nesting beyond 64 files are errors. Repeated files are
+read once. Identical applicable declarations coalesce and conflicts report
+their origins. There is no override order.
 
 When the entry point is `config.toml`, Fitz loads an adjacent
 `config.local.toml` after any shared fragments. Use it to select profiles
@@ -50,6 +51,15 @@ for this machine and add `/config.local.toml` to your repository’s `.gitignore
 ```toml
 include = ["profiles/desktop.toml", "profiles/virtualization.toml"]
 ```
+
+If a literal `profiles/NAME.toml` selection no longer exists, Fitz warns
+and ignores it in the adjacent `config.local.toml`. This lets machines
+continue using the remaining profiles after a repository update. Run
+`fitz profiles disable NAME` to remove the stale selection from the local
+file. If the profile is missing and has no direct local selection, the
+command reports an unknown profile.
+Other missing includes, broken symlinks, invalid manifests and explicitly
+enabling an unknown profile are still errors.
 
 Profiles are ordinary manifests. The usual conflict rules apply. Other
 `*.local.toml` files have no special meaning. They load only through normal
