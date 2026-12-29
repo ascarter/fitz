@@ -11,6 +11,7 @@ mod model;
 mod packages;
 mod process;
 pub mod profiles;
+pub mod script;
 mod self_update;
 mod source;
 mod sync;

@@ -40,6 +40,11 @@ enum Commands {
         #[command(subcommand)]
         command: Option<fitz_cli::profiles::Command>,
     },
+    /// List or run executable files from the configuration's scripts directory
+    Script {
+        #[command(subcommand)]
+        command: Option<fitz_cli::script::Command>,
+    },
     /// Manage the standalone Fitz executable
     #[command(name = "self")]
     Manage {
@@ -87,6 +92,15 @@ fn main() -> ExitCode {
     }
 }
 
+fn group_help(name: &str) -> anyhow::Result<bool> {
+    let mut cli = Cli::command();
+    cli.build();
+    cli.find_subcommand_mut(name)
+        .expect("known subcommand")
+        .print_help()?;
+    Ok(true)
+}
+
 fn execute(cli: Cli) -> anyhow::Result<bool> {
     let (action, selection) = match cli.command {
         Commands::Completion { shell } => {
@@ -102,18 +116,20 @@ fn execute(cli: Cli) -> anyhow::Result<bool> {
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),
         Commands::Apply(sel) => (Action::Apply, sel),
         Commands::Status(sel) => (Action::Status, sel),
-        Commands::Profiles { command } => {
-            if let Some(command) = command {
-                fitz_cli::profiles::run(cli.config.as_deref(), command)?;
-            } else {
-                let mut cli = Cli::command();
-                cli.build();
-                cli.find_subcommand_mut("profiles")
-                    .expect("profiles subcommand")
-                    .print_help()?;
-            }
+        Commands::Profiles {
+            command: Some(command),
+        } => {
+            fitz_cli::profiles::run(cli.config.as_deref(), command)?;
             return Ok(true);
         }
+        Commands::Script {
+            command: Some(command),
+        } => {
+            fitz_cli::script::run(cli.config.as_deref(), command)?;
+            return Ok(true);
+        }
+        Commands::Profiles { command: None } => return group_help("profiles"),
+        Commands::Script { command: None } => return group_help("script"),
         Commands::Manage {
             command: SelfCommand::Update,
         } => {

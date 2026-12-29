@@ -1615,3 +1615,100 @@ test "$1 $2 $3" = 'dnf --setopt=localpkg_gpgcheck=True install'
     h.simulated("fedora", "apply", 0);
     assert!(!h.read("events").contains("-y"));
 }
+
+#[test]
+fn scripts_list_and_execute_only_visible_executables() {
+    let h = Home::new();
+    assert!(h.cli(&["script"], 0).0.contains("fitz script"));
+    assert!(h.cli(&["script", "list"], 0).0.contains("No scripts found"));
+    h.put("dot files/scripts/readme", "ignored");
+    let scripts = h.repo.join("scripts");
+    for name in ["setup/git", "a task", ".hidden", ".private/task"] {
+        h.put(
+            &format!("dot files/scripts/{name}"),
+            r#"#!/bin/sh
+test -f fitz.toml || exit 9
+printf '%s\n' "$@"
+exit 17
+"#,
+        );
+        fs::set_permissions(scripts.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    symlink(&h.bin, scripts.join("outside")).unwrap();
+    symlink("/bin/sh", scripts.join("shell")).unwrap();
+    assert_eq!(h.cli(&["script", "list"], 0).0, "a task\nsetup/git\n");
+    for name in [
+        "readme",
+        "missing",
+        "setup",
+        "../bin/brew",
+        "/bin/sh",
+        "outside/brew",
+        "shell",
+        ".hidden",
+        ".private/task",
+    ] {
+        assert!(
+            h.cli(&["script", "run", name], 1)
+                .1
+                .contains("unknown script")
+        );
+    }
+    assert_eq!(
+        h.cli(
+            &[
+                "script",
+                "run",
+                "setup/git",
+                "--reset",
+                "two words",
+                "$HOME"
+            ],
+            17
+        )
+        .0,
+        "--reset\ntwo words\n$HOME\n"
+    );
+    assert_eq!(
+        h.cli(
+            &["script", "run", "a task", "--config", "guest", "--help"],
+            17
+        )
+        .0,
+        "--config\nguest\n--help\n"
+    );
+    h.cli(&["script", "run"], 2);
+    assert_eq!(
+        h.cli(&["script", "run", "a task", "--", "--config", "guest"], 17)
+            .0,
+        "--config\nguest\n"
+    );
+}
+
+#[test]
+fn scripts_follow_manifest_selection_and_reject_linked_script_roots() {
+    let h = Home::new();
+    h.put("alt/config.toml", "");
+    h.put("alt/scripts/example", "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(
+        h.root.join("alt/scripts/example"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let output = h
+        .cmd(Command::new(env!("CARGO_BIN_EXE_fitz")))
+        .env_remove("FITZ_CONFIG")
+        .env("FITZ_CONFIG_DIR", "alt")
+        .args(["script", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(checked(output, 0).0, "example\n");
+    h.cli(
+        &["--config", "alt/config.toml", "script", "run", "example"],
+        0,
+    );
+    symlink(h.root.join("alt/scripts"), h.repo.join("scripts")).unwrap();
+    for action in [&["script", "list"][..], &["script", "run", "example"]] {
+        assert!(h.cli(action, 1).1.contains("real scripts directory"));
+    }
+}

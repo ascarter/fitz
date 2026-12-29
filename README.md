@@ -57,6 +57,25 @@ mode = "link-files"
 Run `fitz plan` and `fitz apply` again. Fitz links each file into
 `~/.config/nvim/`, leaving other files in place.
 
+## Local scripts
+
+Put executable files in `scripts/` beside your manifest. No declaration
+is required. Run them explicitly from any directory.
+
+```sh
+fitz script list
+fitz script run setup/tailscale
+fitz script run setup/git --reset
+```
+
+Names are relative to `scripts/`, including subdirectories. Fitz skips
+hidden entries and symlinks. Only run scripts you trust. Fitz executes
+the selected file directly from the manifest's parent directory with
+your terminal, environment and exit status. Place Fitz options before the script name.
+Subsequent flags belong to the script. An optional leading `--` is stripped. Scripts use the usual manifest lookup
+including `--config` and `FITZ_CONFIG_DIR`. Neither `apply` nor `update`
+runs these scripts automatically.
+
 ## Optional profiles
 
 Fitz loads `conf.d/*.toml` automatically. Put optional settings in
