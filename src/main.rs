@@ -34,7 +34,13 @@ enum Commands {
         diff: bool,
     },
     /// Preflight the selection, deploy missing resources and verify
-    Apply(Selection),
+    Apply {
+        #[command(flatten)]
+        selection: Selection,
+        /// Remove dangling links matching active link-files rules after verification
+        #[arg(long)]
+        prune: bool,
+    },
     /// Fail if any selected requirement is unsatisfied
     Status(Selection),
     /// List and select configuration profiles
@@ -114,7 +120,13 @@ fn execute(cli: Cli) -> anyhow::Result<bool> {
             return Ok(true);
         }
         Commands::Plan { diff, selection } => (Action::Plan { diff }, selection),
-        Commands::Apply(sel) => (Action::Apply, sel),
+        Commands::Apply { selection, prune } => {
+            anyhow::ensure!(
+                !prune || matches!(selection.only, None | Some(Scope::Files)),
+                "--prune requires file deployment"
+            );
+            (Action::Apply { prune }, selection)
+        }
         Commands::Status(sel) => (Action::Status, sel),
         Commands::Profiles {
             command: Some(command),

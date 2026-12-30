@@ -21,7 +21,7 @@ pub struct Installer {
     url: String,
     #[serde(default)]
     shell: Shell,
-    executable: Option<String>,
+    pub(crate) executable: Option<String>,
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]

@@ -176,7 +176,7 @@ fn simulated_host() {
     };
     let action = match action {
         "plan" => Action::Plan { diff: true },
-        "apply" => Action::Apply,
+        "apply" => Action::Apply { prune: false },
         "status" => Action::Status,
         "update" => Action::Update { no_sync: false },
         "no-sync" => Action::Update { no_sync: true },
@@ -1800,4 +1800,255 @@ complete_names profiles disable --config alt/config.toml
         assert!(stderr.is_empty(), "{stderr}");
     }
     assert_eq!(h.read("events"), "");
+}
+
+#[test]
+fn stale_file_links_warn_until_explicitly_pruned() {
+    let h = Home::new();
+    h.put(
+        "dot files/fitz.toml",
+        "[[files]]\nmode='link-files'\nsource='tree'\ntarget='~/out'",
+    );
+    h.put("dot files/tree/nested/retired", "old");
+    h.cli(&["apply"], 0);
+    let dest = h.root.join("out/nested");
+    let src = h.repo.join("tree/nested");
+    fs::remove_file(src.join("retired")).unwrap();
+    h.put("out/nested/local", "preserve");
+    symlink(src.join("other"), dest.join("different")).unwrap();
+    symlink(src.join(".DS_Store"), dest.join(".DS_Store")).unwrap();
+    symlink("../missing", dest.join("relative")).unwrap();
+    h.put("dot files/tree/current", "new");
+    for action in ["plan", "apply", "status", "apply"] {
+        let (out, err) = h.cli(&[action], 0);
+        assert!(
+            err.contains("dangling link") && err.contains("retired") && err.contains("--prune"),
+            "{err}"
+        );
+        assert!(!err.contains("different") && !err.contains("relative"));
+        assert!(!out.contains("No changes needed"));
+        assert!(dest.join("retired").is_symlink());
+    }
+    let (_, warning) = h.cli(
+        &["update", "--no-sync", "--no-self-update", "--only", "files"],
+        0,
+    );
+    assert!(warning.contains("--prune"));
+    assert!(dest.join("retired").is_symlink());
+    h.cli(&["apply", "--only", "fonts", "--prune"], 1);
+    assert_eq!(h.cli(&["plan", "--only", "fonts"], 0).1, "");
+    h.put("dot files/tree/conflict", "a");
+    h.put("out/conflict", "b");
+    h.cli(&["apply", "--prune"], 1);
+    assert!(dest.join("retired").is_symlink());
+    fs::remove_file(h.repo.join("tree/conflict")).unwrap();
+    let args = ["apply", "--only", "files", "--prune"];
+    assert!(h.cli(&args, 0).0.contains("pruned"));
+    assert!(!dest.join("retired").is_symlink());
+    for name in ["different", "relative", ".DS_Store"] {
+        assert!(dest.join(name).is_symlink());
+    }
+    assert_eq!(h.read("out/nested/local"), "preserve");
+    assert_eq!(h.read("out/current"), "new");
+    assert_eq!(h.cli(&args, 0), (String::new(), String::new()));
+}
+
+#[test]
+fn prune_requires_a_current_rule_and_real_parents() {
+    let h = Home::new();
+    let entry = "dot files/fitz.toml";
+    let rule = "[[files]]\nmode='link-files'\nsource='tree'\ntarget='~/out'";
+    h.put(entry, rule);
+    h.put("dot files/tree/last", "content");
+    h.cli(&["apply"], 0);
+    fs::remove_file(h.repo.join("tree/last")).unwrap();
+    let args = ["apply", "--prune"];
+    h.put(entry, "");
+    h.cli(&args, 0);
+    let out = h.root.join("out");
+    assert!(out.join("last").is_symlink());
+    h.put(entry, rule);
+    let other = h.root.join("other");
+    fs::rename(&out, &other).unwrap();
+    symlink(&other, &out).unwrap();
+    h.cli(&args, 1);
+    assert!(other.join("last").is_symlink());
+    fs::remove_file(&out).unwrap();
+    fs::rename(&other, &out).unwrap();
+    h.cli(&args, 0);
+    assert!(!out.join("last").is_symlink());
+}
+
+#[test]
+fn completions_are_declarative_and_refresh_without_rewriting_equal_files() {
+    use std::os::unix::fs::MetadataExt;
+    let h = Home::new();
+    let manifest = "dot files/fitz.toml";
+    let cache = ".local/state/fitz/completions/bash/example.bash";
+    let spec =
+        "[completions.bash]\nexample=['emit', 'literal $HOME', 'one']\nmissing=['not-installed']";
+    h.put(manifest, spec);
+    h.stub(
+        "emit",
+        r#"test "$1" = 'literal $HOME'
+echo "$2" >> "$HOME/events"
+echo "complete -W '$2' example""#,
+    );
+    let apply = ["apply", "--only", "completions"];
+    let update = [
+        "update",
+        "--only",
+        "completions",
+        "--no-sync",
+        "--no-self-update",
+    ];
+    assert!(
+        h.cli(&["plan", "--verbose"], 0)
+            .0
+            .contains("generator unavailable")
+    );
+    assert!(h.cli(&["status"], 1).1.contains("example"));
+    h.cli(&["apply", "--only", "files"], 0);
+    assert_eq!(h.read("events"), "");
+    h.cli(&apply, 0);
+    let file = h.root.join(cache);
+    let meta = fs::metadata(&file).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    assert!(h.read(cache).contains("'one'"));
+    assert_eq!(h.cli(&apply, 0).0, "");
+    h.cli(&["status"], 0);
+    assert_eq!(h.read("events"), "one\n");
+    h.cli(&update, 0);
+    assert_eq!(h.read("events"), "one\none\n");
+    assert_eq!(meta.ino(), fs::metadata(&file).unwrap().ino());
+    h.put(manifest, &spec.replace("'one'", "'two'"));
+    h.cli(&apply, 0);
+    let saved = h.read(cache);
+    assert!(saved.contains("'two'"));
+    for bad in ["exit 2", "echo ''", "echo 'broken() {'"] {
+        h.stub("emit", bad);
+        assert!(h.cli(&update, 1).1.contains("example.bash"));
+        assert_eq!(h.read(cache), saved);
+    }
+    h.put("dot files/other.toml", "");
+    h.cli(&["--config", "dot files/other.toml", "apply"], 0);
+    assert!(file.exists());
+    h.put(manifest, "");
+    assert!(h.cli(&["plan"], 0).0.contains("retire"));
+    h.cli(&apply, 0);
+    assert!(!file.exists());
+    assert_eq!(h.cli(&apply, 0).0, "");
+}
+
+#[test]
+fn completion_preflight_preserves_local_files_and_rejects_bad_commands() {
+    let h = Home::new();
+    let manifest = "dot files/fitz.toml";
+    let spec = "[completions.bash]\nexample=['emit']";
+    let file = h
+        .root
+        .join(".local/state/fitz/completions/bash/example.bash");
+    h.stub(
+        "emit",
+        "echo invoked >> \"$HOME/events\"; echo 'complete -W foo example'",
+    );
+    for invalid in [
+        "example=[]",
+        "example=['../emit']",
+        "'../escape'=['emit']",
+        "fitz=['fitz','apply']",
+    ] {
+        h.put(manifest, &format!("[completions.bash]\n{invalid}"));
+        h.cli(&["apply"], 1);
+    }
+    h.put("dot files/extra.toml", &spec.replace("emit", "other"));
+    h.put(manifest, &format!("include=['extra.toml']\n{spec}"));
+    assert!(h.cli(&["apply"], 1).1.contains("conflicting completion"));
+    h.put(manifest, spec);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    symlink(h.root.join("events"), &file).unwrap();
+    h.cli(&["apply"], 1);
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, "local").unwrap();
+    h.cli(&["apply"], 1);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "local");
+    assert_eq!(h.read("events"), "");
+    fs::remove_file(&file).unwrap();
+    h.cli(&["apply"], 0);
+    let edited = format!("# local\n{}", fs::read_to_string(&file).unwrap());
+    fs::write(&file, &edited).unwrap();
+    h.cli(&["apply"], 1);
+    h.put(manifest, "");
+    h.cli(&["apply"], 0);
+    assert_eq!(fs::read_to_string(file).unwrap(), edited);
+}
+
+#[test]
+fn installed_completion_files_follow_xdg_and_expose_real_fitz_commands() {
+    let h = Home::new();
+    let mut spec = String::new();
+    for sh in ["bash", "zsh"] {
+        spec.push_str(&format!(
+            "[completions.{sh}]\nfitz=['fitz','completion','{sh}']\n"
+        ));
+    }
+    h.put("dot files/fitz.toml", &spec);
+    let base = h.root.join("state path");
+    let result = h
+        .cmd(Command::new(env!("CARGO_BIN_EXE_fitz")))
+        .env("XDG_STATE_HOME", &base)
+        .arg("apply")
+        .output()
+        .unwrap();
+    checked(result, 0);
+    let base = base.join("fitz/completions");
+    assert!(
+        fs::read_to_string(base.join("bash/fitz.bash"))
+            .unwrap()
+            .contains("_fitz_names")
+    );
+    if std::path::Path::new("/bin/zsh").exists() {
+        assert!(
+            fs::read_to_string(base.join("zsh/_fitz"))
+                .unwrap()
+                .starts_with("#compdef fitz")
+        );
+    }
+}
+
+#[test]
+fn completion_filters_select_by_os_and_retire_only_the_previous_cache() {
+    let h = Home::new();
+    let entry = "dot files/fitz.toml";
+    let file = h.root.join(".local/state/fitz/completions/bash/gh.bash");
+    h.stub(
+        "emit",
+        r#"echo "$1" >> "$HOME/events"
+echo "complete -W '$1' gh""#,
+    );
+    h.put(entry, "[completions.bash]\ngh=['emit','everywhere']");
+    h.simulated("mac", "apply --only completions", 0);
+    assert!(file.exists());
+    h.put(
+        entry,
+        "[completions.bash]\ngh={os='linux',command=['emit','linux']}",
+    );
+    assert!(h.simulated("mac", "plan", 0).0.contains("retire"));
+    h.simulated("mac", "apply", 0);
+    assert!(!file.exists());
+    h.simulated("fedora", "apply", 0);
+    assert!(fs::read_to_string(&file).unwrap().contains("'linux'"));
+    h.put(
+        entry,
+        "[completions.bash]\ngh={os='macos',command=['emit','mac']}",
+    );
+    h.simulated("mac", "apply", 0);
+    assert_eq!(h.read("events"), "everywhere\nlinux\nmac\n");
+    for bad in ["os='windows'", "os='macos', typo=true"] {
+        h.put(
+            entry,
+            &format!("[completions.bash]\ngh={{{bad},command=['emit']}}"),
+        );
+        h.cli(&["plan"], 1);
+    }
 }

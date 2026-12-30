@@ -18,6 +18,7 @@ use crate::{
 pub struct Manifest {
     schema_version: Option<u32>,
     include: Vec<String>,
+    pub completions: crate::completions::Specs,
     pub packages: Packages,
     pub sources: Sources,
     pub files: Vec<FileSpec>,

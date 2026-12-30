@@ -57,6 +57,11 @@ mode = "link-files"
 Run `fitz plan` and `fitz apply` again. Fitz links each file into
 `~/.config/nvim/`, leaving other files in place.
 
+If you remove a file from a linked tree, Fitz warns about its dangling
+link. Review the list with `fitz plan --only files`. To deploy any pending
+file changes and remove matching dangling links, run
+`fitz apply --only files --prune`. See [pruning limits](CONFIGURATION.md#pruning-dangling-links).
+
 ## Local scripts
 
 Put executable files in `scripts/` beside your manifest. No declaration
@@ -104,9 +109,21 @@ for each selected manager and applies your configuration.
 
 ## Shell completion
 
-For Zsh, add `source <(fitz completion zsh)` after `compinit` in `.zshrc`.
-For Bash, add `eval "$(fitz completion bash)"` to `.bashrc`.
-Reload the generated completion once after upgrading. Both shells look up
+Cache the commands you use by adding their generators to `config.toml`.
+
+```toml
+[completions.bash]
+fitz = ["fitz", "completion", "bash"]
+
+[completions.zsh]
+fitz = ["fitz", "completion", "zsh"]
+```
+
+Run `fitz apply --only completions` and [configure your shell](CONFIGURATION.md#shell-completions)
+once. `fitz update` refreshes the scripts. The standalone `fitz completion`
+command still works without a configuration.
+
+Both shells look up
 executable names for `fitz script run` when you press Tab. They suggest
 inactive profiles for `fitz profiles enable` and active ones for
 `fitz profiles disable`. The lookup honors the selected configuration

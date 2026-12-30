@@ -14,8 +14,10 @@ use std::{
 
 #[derive(Default)]
 pub struct Deployment {
+    pub completions: crate::completions::Completions,
     pub installers: crate::installers::Installers,
     pub files: Vec<Mapping>,
+    pub link_dirs: BTreeSet<(PathBuf, PathBuf)>,
     _fonts: crate::fonts::Fonts,
     pub brew: Brew,
     pub apt: Vec<String>,
@@ -90,17 +92,22 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         .parent()
         .context("missing configuration directory")?
         .to_owned();
+    let mut completions = crate::completions::Completions::default();
     let mut installers = crate::installers::Installers::new();
     let mut fonts = crate::fonts::Fonts::default();
     let mut packages = Resolver::default();
     let mut files = Vec::new();
+    let mut link_dirs = BTreeSet::new();
     for config::Loaded {
         origin,
         base,
         manifest,
-    } in config::load(entry)?
+    } in config::load(entry.clone())?
     {
         protected.push(origin.clone());
+        if matches!(only, None | Some(Scope::Completions)) {
+            completions.add(&home, platform, &origin, manifest.completions)?;
+        }
         if matches!(only, None | Some(Scope::Packages)) {
             packages
                 .add(platform, &origin, manifest.packages, manifest.sources)
@@ -128,8 +135,16 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
                 {
                     continue;
                 }
-                expand(&home, &base, spec, &label, &mut files, &mut protected)
-                    .with_context(|| label)?;
+                expand(
+                    &home,
+                    &base,
+                    spec,
+                    &label,
+                    &mut files,
+                    &mut protected,
+                    &mut link_dirs,
+                )
+                .with_context(|| label)?;
             }
         }
     }
@@ -137,10 +152,25 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
     let mut seen = BTreeSet::new();
     files.retain(|m| seen.insert((m.target.clone(), m.source.clone(), m.mode)));
     fonts.resolve(&home, platform, &mut files, &mut protected)?;
+    if matches!(only, None | Some(Scope::Completions)) {
+        completions.resolve(&home, &entry, &installers)?;
+    }
+    for target in completions.targets() {
+        ensure!(
+            !protected
+                .iter()
+                .any(|p| target.starts_with(p) || p.starts_with(target)),
+            "completion target overlaps configuration input {}",
+            target.display()
+        );
+        protected.push(target.clone());
+    }
     check_destinations(&files, platform, &protected)?;
     Ok(Deployment {
+        completions,
         installers,
         _fonts: fonts,
+        link_dirs,
         files,
         brew: packages.brew,
         apt: packages.apt.into_iter().collect(),
@@ -156,6 +186,7 @@ fn expand(
     label: &str,
     files: &mut Vec<Mapping>,
     protected: &mut Vec<PathBuf>,
+    link_dirs: &mut BTreeSet<(PathBuf, PathBuf)>,
 ) -> Result<()> {
     let src = relative(base, Path::new(&spec.source))
         .with_context(|| format!("unsafe or missing source {:?}", spec.source))?;
@@ -181,9 +212,14 @@ fn expand(
         }
         Mode::LinkFiles | Mode::CopyFiles | Mode::CopyFlat => {
             let mut entries = Vec::new();
-            walk(&src, &mut entries)?;
+            walk(&src, &mut entries, &mut |dir| {
+                if spec.mode == Mode::LinkFiles {
+                    link_dirs.insert((dir.to_owned(), dst.join(dir.strip_prefix(&src)?)));
+                }
+                Ok(())
+            })?;
             ensure!(
-                !entries.is_empty(),
+                spec.mode == Mode::LinkFiles || !entries.is_empty(),
                 "no deployable files under {}",
                 src.display()
             );
@@ -206,21 +242,29 @@ fn expand(
 }
 
 // Include ordinary dotfiles. Do not follow symlinks or open special files.
-fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn ignored(name: &std::ffi::OsStr) -> bool {
+    [".git", ".hg", ".svn", ".DS_Store", "Thumbs.db"]
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s))
+        || name.as_bytes().starts_with(b"._")
+}
+
+fn walk(
+    dir: &Path,
+    files: &mut Vec<PathBuf>,
+    visit: &mut impl FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    visit(dir)?;
     let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name();
-        if [".git", ".hg", ".svn", ".DS_Store", "Thumbs.db"]
-            .iter()
-            .any(|s| name.eq_ignore_ascii_case(s))
-            || name.as_bytes().starts_with(b"._")
-        {
+        if ignored(&name) {
             continue;
         }
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            walk(&entry.path(), files)?;
+            walk(&entry.path(), files, visit)?;
         } else if kind.is_file() {
             files.push(entry.path());
         } else {

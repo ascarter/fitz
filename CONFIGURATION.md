@@ -334,6 +334,105 @@ file, hard link intended for adoption, broken link or unexpected symlink
 blocks deployment. Identical copies are satisfied. New copies are private,
 non-executable files. A reported saved original must be reviewed before retrying.
 
+### Pruning dangling links
+
+For an active `link-files` rule, Fitz checks the destination directory
+corresponding to each existing source directory, including empty ones.
+A candidate must be a symlink whose stored absolute path exactly matches
+the missing source at the same relative name. Fitz infers this from the
+current rule. A manually created link with the same path also qualifies.
+
+`plan`, `status`, `apply` and `update` warn about these links on stderr.
+Warnings alone do not cause failure. Review them with the same configuration
+you intend to apply.
+
+```sh
+fitz plan --only files
+fitz apply --only files --prune
+```
+
+`--prune` is opt-in on each apply. The command still applies all selected
+changes. After verification, Fitz rechecks each candidate before removing
+the link. Stop if the plan includes unexpected changes. To recover a link,
+restore the source and apply again.
+
+Fitz skips copies, real files, ignored names, unrelated links and removed
+rules. It does not descend into destination directories without a matching
+source directory. Review those manually if you remove a whole subtree.
+A missing declared source root still blocks deployment.
+
+## Shell completions
+
+Declare the commands to complete separately for each shell. Each value is
+an executable name followed by literal arguments. The generator and the
+command being completed can differ.
+
+```toml
+[completions.bash]
+fitz = ["fitz", "completion", "bash"]
+cargo = ["rustup", "completions", "bash", "cargo"]
+
+[completions.zsh]
+fitz = ["fitz", "completion", "zsh"]
+cargo = ["rustup", "completions", "zsh", "cargo"]
+gh = { os = "linux", command = ["gh", "completion", "-s", "zsh"] }
+```
+
+Review the generators and their sources before applying. They run as you
+and produce shell code. Syntax validation cannot establish trust. Use
+simple command names without paths. Fitz runs the argument vector directly
+without shell expansion. Identical declarations merge and conflicts fail
+before deployment. Fitz uses its own running binary for `fitz completion`.
+Otherwise it searches absolute PATH entries. During a full deployment a
+matching installer's explicit executable takes precedence if present.
+
+```sh
+fitz plan --only completions --verbose
+fitz apply --only completions
+fitz status --only completions
+fitz update --only completions --no-sync --no-self-update
+```
+
+Plan and status inspect files without executing generators. Apply generates
+missing or changed declarations after installation. Update regenerates them
+even if the arguments have not changed. The last command above refreshes
+only completions without Git synchronization or a Fitz upgrade.
+
+Fitz honors declarations even when a package supplies its own completion.
+Missing generators and shells are skipped. Use `--verbose` to see skips.
+An array applies everywhere. Use the table form with `os = "linux"` or
+`os = "macos"` to limit generation. In the example, macOS can use Homebrew's
+`gh` completion. Removing or filtering out a command retires its unmodified
+Fitz cache on the next apply. Open a fresh shell to use the package version.
+
+Generated files live under `${XDG_STATE_HOME:-$HOME/.local/state}/fitz/completions`.
+For Zsh put this before your existing `compinit` call, or include the last
+line if you do not already initialize completion.
+
+```zsh
+fpath=("${XDG_STATE_HOME:-$HOME/.local/state}/fitz/completions/zsh" $fpath)
+autoload -Uz compinit && compinit
+```
+
+For Bash, add this to your interactive `.bashrc` after system completions.
+
+```bash
+for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/fitz/completions/bash/*.bash; do
+    if [[ -f $file && ! -L $file ]]; then source "$file"; fi
+done
+unset file
+```
+
+Open a new shell after changes. Check `complete -p fitz` in Bash or
+`print -r -- ${_comps[fitz]}` in Zsh. Do not source a second copy.
+
+Each script is syntax checked before atomic publication. Unchanged output
+keeps its timestamp. If generation fails, the previous file stays in place.
+Fix the generator and rerun the refresh. Changing or removing a declaration
+can replace or retire an unmodified cache file belonging to this entry point.
+A moved checkout has a different identity. Back up conflicting local files
+outside the cache before retrying.
+
 ## Commands
 
 | Command | Behavior | Exit 0 |
@@ -351,10 +450,10 @@ non-executable files. A reported saved original must be reviewed before retrying
 
 Operational errors return 1. Invalid CLI syntax returns 2. A clean plan
 prints `No changes needed.` Successful
-status and unchanged apply are quiet. Failures go to stderr.
+status and unchanged apply are quiet unless there are warnings. Failures go to stderr.
 
 - `--verbose` includes satisfied items.
-- `--only installers`, `--only files`, `--only fonts` or `--only packages` limits inspection and deployment.
+- `--only completions`, `--only installers`, `--only files`, `--only fonts` or `--only packages` limits inspection and deployment.
   Each scope is independent. Run an unrestricted plan before splitting work.
 - `plan --diff` shows unified text diffs for conflicts, which may expose private data.
 - `update --no-self-update` skips the Fitz release check.

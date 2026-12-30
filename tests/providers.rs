@@ -16,7 +16,7 @@ fn provider_child() {
     };
     let action = match operation {
         "plan" => Action::Plan { diff: false },
-        "apply" => Action::Apply,
+        "apply" => Action::Apply { prune: false },
         "update" => Action::Update { no_sync: true },
         _ => unreachable!(),
     };

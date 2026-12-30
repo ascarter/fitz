@@ -1,6 +1,7 @@
 mod apt;
 mod brew;
 mod catalog;
+mod completions;
 mod config;
 mod dnf;
 mod files;
@@ -29,6 +30,7 @@ pub enum Scope {
     Fonts,
     Packages,
     Installers,
+    Completions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +38,7 @@ pub enum Action {
     Update { no_sync: bool },
     Plan { diff: bool },
     Status,
-    Apply,
+    Apply { prune: bool },
 }
 
 impl Platform {
@@ -67,7 +69,7 @@ impl Platform {
     }
 }
 
-fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>) {
+fn inspect(deploy: &Deployment, diff: bool, refresh: bool) -> (model::Report, Vec<files::State>) {
     let mut report = apt::inspect(&deploy.apt);
     report.merge(brew::inspect(&deploy.brew));
     let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
@@ -76,6 +78,7 @@ fn inspect(deploy: &Deployment, diff: bool) -> (model::Report, Vec<files::State>
     report.merge(installers::inspect(&deploy.installers));
     let (files, states) = files::inspect(&deploy.files, diff);
     report.merge(files);
+    report.merge(deploy.completions.inspect(refresh));
     (report, states)
 }
 
@@ -105,7 +108,7 @@ pub fn run(
     verbose: bool,
 ) -> Result<bool> {
     let update = matches!(action, Action::Update { .. });
-    let writes = update || action == Action::Apply;
+    let writes = update || matches!(action, Action::Apply { .. });
     if writes {
         ensure!(
             !rustix::process::geteuid().is_root(),
@@ -119,19 +122,27 @@ pub fn run(
     if matches!(action, Action::Update { no_sync: true }) {
         println!("Configuration sync skipped (--no-sync).");
     }
-    let deploy = catalog::resolve(path, platform, only)?;
-    let (report, states) = inspect(&deploy, matches!(action, Action::Plan { diff: true }));
+    let mut deploy = catalog::resolve(path, platform, only)?;
+    let (report, states) = inspect(
+        &deploy,
+        matches!(action, Action::Plan { diff: true }),
+        update,
+    );
     show(&report, verbose, action == Action::Status);
-    if matches!(action, Action::Plan { .. }) && report.clean() {
-        println!("No changes needed.");
-    }
+
     if !report.blockers.is_empty() {
         if writes {
             eprintln!("Preflight blocked. No package or file deployment started.");
         }
         return Ok(false);
     }
-    if !writes || (!update && report.clean()) {
+    let stale = files::stale_links(&deploy.link_dirs)?;
+    let prune = matches!(action, Action::Apply { prune: true });
+    if matches!(action, Action::Plan { .. }) && report.clean() && stale.is_empty() {
+        println!("No changes needed.");
+    }
+    if !writes || (!update && report.clean() && !prune) {
+        files::warn_stale(&stale);
         return Ok(action != Action::Status || report.clean());
     }
 
@@ -143,7 +154,7 @@ pub fn run(
             .any(|(file, state)| file.font && *state != files::State::Correct);
 
     // No manager or file writer starts until the entire selection has passed.
-    let execute = || -> Result<()> {
+    let mut execute = || -> Result<()> {
         // A manager upgrade is host-wide, even if the manifest requires only one package.
         if update {
             if deploy.brew != model::Brew::default() {
@@ -162,6 +173,7 @@ pub fn run(
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
         installers::apply(&deploy.installers)?;
         files::apply(&deploy.files, &states).context("deploying files")?;
+        deploy.completions.apply(update)?;
         if refresh_fonts {
             process::run(std::process::Command::new("fc-cache").arg("-f"))
                 .context("fonts deployed, refresh the font cache manually with fc-cache -f")?;
@@ -171,10 +183,17 @@ pub fn run(
     execute().context(
         "deployment stopped. Completed changes remain in place. Rerun plan before retrying",
     )?;
-    let (verified, _) = inspect(&deploy, false);
+    let (verified, _) = inspect(&deploy, false, false);
     if !verified.clean() {
         eprintln!("fitz: verification failed");
         show(&verified, false, true);
+    }
+    if verified.clean() {
+        if prune {
+            files::prune(&stale)?;
+        } else if writes {
+            files::warn_stale(&stale);
+        }
     }
     if update && verified.clean() {
         println!("All selected resources are up to date.");
