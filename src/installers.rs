@@ -26,6 +26,7 @@ pub struct Installer {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    update: Option<Vec<String>>,
     os: Option<Os>,
     distro: Option<String>,
     arch: Option<String>,
@@ -47,6 +48,13 @@ pub fn add(
     );
     if !catalog::matches_host(platform, installer.os, &installer.distro, &installer.arch)? {
         return Ok(());
+    }
+    if let Some(command) = &installer.update {
+        ensure!(
+            command.first().is_some_and(|program| identifier(program))
+                && command.iter().all(|arg| !arg.contains('\0')),
+            "expected update to contain a command name and optional literal arguments"
+        );
     }
     if let Some(path) = &mut installer.executable {
         *path = catalog::target(home, path, Mode::Link)?
@@ -111,10 +119,15 @@ impl Installer {
     }
 }
 
-pub fn inspect(installers: &Installers) -> Report {
+pub fn inspect(installers: &Installers, update: bool) -> Report {
     let mut report = Report::default();
     for (name, installer) in installers {
         match installer.installed(name) {
+            Ok(true) if update && let Some(command) = &installer.update => {
+                report
+                    .changes
+                    .push(format!("update   installer {name} {command:?}"));
+            }
             Ok(true) => report.satisfied.push(format!("installer {name}")),
             Ok(false) => report
                 .changes
@@ -125,12 +138,19 @@ pub fn inspect(installers: &Installers) -> Report {
     report
 }
 
-pub fn apply(installers: &Installers) -> Result<()> {
+pub fn apply(installers: &Installers, update: bool) -> Result<()> {
     for (name, installer) in installers {
         if !installer.installed(name)? {
             installer
                 .install(name)
                 .with_context(|| format!("running installer {name}"))?;
+        } else if update && let Some(command) = &installer.update {
+            let program = match &installer.executable {
+                Some(path) if &command[0] == name => path,
+                _ => &command[0],
+            };
+            process::run(Command::new(program).args(&command[1..]))
+                .with_context(|| format!("updating installer {name}"))?;
         }
     }
     Ok(())

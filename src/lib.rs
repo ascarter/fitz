@@ -75,7 +75,7 @@ fn inspect(deploy: &Deployment, diff: bool, refresh: bool) -> (model::Report, Ve
     let (packages, installing_flatpak) = dnf::inspect(&deploy.dnf);
     report.merge(packages);
     report.merge(flatpak::inspect(&deploy.flatpak, installing_flatpak));
-    report.merge(installers::inspect(&deploy.installers));
+    report.merge(installers::inspect(&deploy.installers, refresh));
     let (files, states) = files::inspect(&deploy.files, diff);
     report.merge(files);
     report.merge(deploy.completions.inspect(refresh));
@@ -171,7 +171,7 @@ pub fn run(
         brew::apply(&deploy.brew).context("applying Homebrew packages")?;
         dnf::apply(&deploy.dnf).context("applying DNF packages")?;
         flatpak::apply(&deploy.flatpak).context("applying Flatpaks")?;
-        installers::apply(&deploy.installers)?;
+        installers::apply(&deploy.installers, update)?;
         files::apply(&deploy.files, &states).context("deploying files")?;
         deploy.completions.apply(update)?;
         if refresh_fonts {

@@ -105,7 +105,9 @@ applying. Both `apply` and `update` can run downloaded code for missing tools.
 
 `fitz self update` updates the standalone executable. `fitz update` also
 syncs your Git configuration checkout, upgrades **all installed packages**
-for each selected manager and applies your configuration.
+for each selected manager and applies your configuration. For installed tools,
+it runs only the [update commands](CONFIGURATION.md#installer-updates) you
+declare in their installer entries.
 
 ## Shell completion
 

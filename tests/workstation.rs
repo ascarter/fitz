@@ -2052,3 +2052,84 @@ echo "complete -W '$1' gh""#,
         h.cli(&["plan"], 1);
     }
 }
+
+#[test]
+fn installer_updates_are_explicit_scoped_and_run_before_completions() {
+    let h = Home::new();
+    h.put(
+        "dot files/fitz.toml",
+        r#"
+[installers.tool]
+url="https://example.org/install"
+env={ INSTALL_ONLY="yes" }
+update=["tool", "update", "two words", "$HOME"]
+[completions.bash]
+tool=["tool","completion"]
+"#,
+    );
+    h.stub(
+        "curl",
+        r#"
+/bin/cat > "$9" <<'EOF_INSTALL'
+echo installed >> "$HOME/events"
+/bin/cat > "$HOME/bin/tool" <<'EOF_TOOL'
+#!/bin/sh
+set -eu
+case "$1" in
+update)
+    test -z "${INSTALL_ONLY-}"
+    test "$2" = "two words"
+    test "$3" = '$HOME'
+    echo updated >> "$HOME/events" ;;
+completion)
+    echo completion >> "$HOME/events"
+    echo 'complete -W test tool' ;;
+*) exit 9 ;;
+esac
+EOF_TOOL
+/bin/chmod +x "$HOME/bin/tool"
+EOF_INSTALL"#,
+    );
+    h.simulated("mac", "no-sync --only installers", 0);
+    for action in [
+        "plan",
+        "status --only installers",
+        "apply --only installers",
+        "no-sync --only files",
+    ] {
+        h.simulated("mac", action, 0);
+    }
+    assert_eq!(h.read("events"), "installed\n");
+    h.simulated("mac", "no-sync --only installers", 0);
+    h.simulated("mac", "no-sync", 0);
+    assert_eq!(
+        h.read("events"),
+        "installed\nupdated\nupdated\ncompletion\n"
+    );
+}
+
+#[test]
+fn installer_update_uses_explicit_path_and_stops_on_failure() {
+    let h = Home::new();
+    h.put(
+        "dot files/fitz.toml",
+        r#"
+[installers.tool]
+url="https://example.org/install"
+executable="~/bin/actual"
+update=["tool","update"]
+[installers.zed]
+url="https://example.org/zed"
+update=["zed","update"]
+"#,
+    );
+    h.stub("actual", "exit 7");
+    h.stub("tool", "exit 0");
+    h.stub("zed", r#"echo unexpected >> "$HOME/events""#);
+    let err = h.simulated("fedora", "no-sync", 1).1;
+    assert!(
+        err.contains("updating installer tool") && err.contains("actual") && err.contains("update"),
+        "{err}"
+    );
+    assert_eq!(h.read("events"), "");
+}

@@ -254,7 +254,25 @@ Arguments are literal strings. Installer environment values expand only
 **Trust the source before enabling an installer.** Scripts can change upstream
 and execute arbitrary code on first install, including after a Git update.
 Fitz checks the exit status and executable, but cannot undo script changes.
-Inspect partial installs before retrying. Existing executables are skipped.
+Inspect partial installs before retrying. Existing executables skip installation.
+
+### Installer updates
+
+An optional `update` array names a command followed by literal arguments.
+Only `fitz update` runs it, once per selected, already installed tool, before
+completion generation. A missing tool is installed once without an immediate
+update. Omit the field for applications that manage their own upgrades.
+
+Fitz runs the command directly in the caller's environment. When the command
+name matches the installer name, an explicit `executable` takes precedence.
+Otherwise Fitz searches PATH. The installer's `shell`, `env` and `args` apply
+only to installation. Review update commands before trusting a checkout.
+They can run on every update, including after Git synchronization.
+
+Use `fitz update --only installers --no-sync --no-self-update` to limit work
+to installers. The vendor command decides whether an upgrade is available.
+Plan and status check presence only. A failed command stops deployment.
+Inspect the named tool and retry after resolving the error.
 Use the vendor's tools for upgrades and removal.
 
 ## Font declarations
