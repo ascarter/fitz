@@ -98,19 +98,20 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
     let mut packages = Resolver::default();
     let mut files = Vec::new();
     let mut link_dirs = BTreeSet::new();
-    for config::Loaded {
-        origin,
-        base,
-        manifest,
-    } in config::load(entry.clone())?
-    {
+    for config::Loaded { origin, manifest } in config::load(entry.clone())? {
         protected.push(origin.clone());
         if matches!(only, None | Some(Scope::Completions)) {
             completions.add(&home, platform, &origin, manifest.completions)?;
         }
         if matches!(only, None | Some(Scope::Packages)) {
             packages
-                .add(platform, &origin, manifest.packages, manifest.sources)
+                .add(
+                    platform,
+                    &origin,
+                    &root,
+                    manifest.packages,
+                    manifest.sources,
+                )
                 .with_context(|| format!("packages in {}", origin.display()))?;
         }
         if matches!(only, None | Some(Scope::Installers)) {
@@ -122,7 +123,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
         if matches!(only, None | Some(Scope::Fonts)) {
             for (family, spec) in manifest.fonts {
                 fonts
-                    .add(family, &base, spec)
+                    .add(family, &root, spec)
                     .with_context(|| format!("fonts in {}", origin.display()))?;
             }
         }
@@ -137,7 +138,7 @@ pub fn resolve(entry: PathBuf, platform: Platform, only: Option<Scope>) -> Resul
                 }
                 expand(
                     &home,
-                    &base,
+                    &root,
                     spec,
                     &label,
                     &mut files,

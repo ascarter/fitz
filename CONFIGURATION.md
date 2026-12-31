@@ -14,17 +14,26 @@ that location is an error.
 3. `$FITZ_CONFIG_DIR/config.toml`
 4. `$XDG_CONFIG_HOME/fitz/config.toml`, normally `~/.config/fitz/config.toml`
 
-Relative paths resolve from the current directory. Set `FITZ_CONFIG` or
+Relative entry paths resolve from the current directory. Set `FITZ_CONFIG` or
 `FITZ_CONFIG_DIR` to an absolute path to use the same configuration everywhere.
 
 ### Split a manifest
 
 With `config.toml` as the entry point, Fitz also loads adjacent
 `conf.d/*.toml` files in lexical order after the main file. The directory
-is optional. Both the main file and these fragments resolve includes and
-file sources from the directory containing `config.toml`. Other included
-files resolve paths from their own directory. A differently named entry
-point skips automatic fragment and local manifest discovery.
+is optional. A differently named entry point skips automatic fragment
+and local manifest discovery.
+
+The directory containing the entry manifest is the configuration root.
+Includes, file sources, local font archives and DNF repository files all
+resolve from that root, even in nested profiles. Use relative paths
+without `..`, symlinks or `.git` components. For example, a profile in
+`profiles/` refers to `config/editor/init` directly. Passing the profile
+itself to `--config` instead makes `profiles/` the root.
+
+When migrating from 0.6.0, rewrite paths in included manifests from the
+entry directory and remove `expected_url` from DNF and Flatpak sources.
+Preview the migrated checkout with the matching binary before deployment.
 
 An `include` list belongs at the top level, before any table headers.
 Any TOML file can serve as an entry point.
@@ -156,7 +165,8 @@ this URL, including when the tap is already installed.
 ```toml
 [sources.dnf]
 editor = { copr = "owner/project" }
-vendor = { url = "https://example.org/vendor.repo", expected_url = "https://example.org/repo/$basearch" }
+vendor = { url = "https://example.org/vendor.repo" }
+code = { file = "repos/dnf/code.repo" }
 
 [packages.dnf]
 flatpak = "latest"
@@ -168,13 +178,22 @@ flathub = { url = "https://dl.flathub.org/repo/flathub.flatpakrepo" }
 "org.signal.Signal" = { remote = "flathub" }
 ```
 
-For DNF descriptors the key must match the repository ID. For Flatpak
-the key names the user remote. `url` locates the HTTPS descriptor.
-Optional `expected_url` additionally checks the effective repository URL.
-DNF expands `$basearch` in that expectation. Without it, inspection checks
-the named source's HTTPS and verification settings but cannot confirm
-the intended endpoint. Review publishers, keys and source URLs before
-enrollment. Added sources can affect future native transactions.
+Choose one of `url`, `file` or `copr` for each DNF source. A descriptor
+must contain a single repository whose ID matches the declaration.
+Flatpak sources use `url` and the table key names the user remote.
+
+Fitz downloads remote descriptors over HTTPS on enrollment. Subsequent
+checks use the installed configuration without fetching the descriptor
+or pinning a package endpoint. Fitz checks HTTPS and enabled status,
+DNF package signatures and TLS settings, and Flatpak GPG verification.
+DNF handles signing keys and prompts. Review the publisher before accepting.
+
+For a local DNF source, Fitz validates the file with DNF during planning
+and uses `dnf config-manager addrepo` to install it as `<id>.repo` in the
+first DNF repository directory. A different file, even a comment change,
+blocks deployment. Compare the two paths in the diagnostic and back up
+local changes before reconciling them. Fitz does not overwrite an existing
+descriptor. Repository changes can affect future package transactions.
 
 Use `"@group-id"` for DNF groups. A DNF package with a direct HTTPS
 `url` uses a vendor RPM. Its name and architecture must match the request
@@ -224,6 +243,7 @@ Declare a vendor installation script by its HTTPS URL.
 
 ```toml
 [installers.uv]
+update = ["uv", "self", "update"]
 url = "https://astral.sh/uv/install.sh"
 shell = "sh"
 executable = "~/.local/bin/uv"

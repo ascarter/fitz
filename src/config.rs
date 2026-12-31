@@ -92,7 +92,7 @@ pub fn init(explicit: Option<&Path>) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(
         br#"# Preview with fitz plan, then deploy with fitz apply.
-# config.toml also loads conf.d/*.toml. Both use this directory for paths.
+# config.toml also loads conf.d/*.toml. All manifests use this directory for paths.
 # Add machine-specific settings in config.local.toml.
 # Optional extra files can be included before the first table.
 # include = ["extra.toml"]
@@ -136,8 +136,7 @@ pub fn entry(path: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
-// Allow sibling references such as ../config/nvim, but never follow a link
-// through a path component or use repository metadata as a source.
+// All manifest sources stay under the entry directory.
 pub fn relative(base: &Path, value: &Path) -> Result<PathBuf> {
     ensure!(
         !value.as_os_str().is_empty() && value.is_relative(),
@@ -158,7 +157,6 @@ pub fn relative(base: &Path, value: &Path) -> Result<PathBuf> {
                 );
             }
             Component::CurDir => (),
-            Component::ParentDir => ensure!(path.pop(), "path escapes filesystem root"),
             _ => bail!("unsafe source {}", value.display()),
         }
     }
@@ -245,7 +243,6 @@ pub(crate) fn missing_profile(base: &Path, pattern: &str) -> Result<bool> {
 
 pub struct Loaded {
     pub origin: PathBuf,
-    pub base: PathBuf,
     pub manifest: Manifest,
 }
 
@@ -259,7 +256,7 @@ struct Loader {
 }
 
 impl Loader {
-    fn visit(&mut self, path: PathBuf) -> Result<()> {
+    fn visit(&mut self, base: &Path, path: PathBuf) -> Result<()> {
         ensure!(
             !self.active.contains(&path),
             "circular include of {}",
@@ -289,14 +286,6 @@ impl Loader {
             "{}: unsupported schema_version",
             path.display()
         );
-        let parent = path.parent().context("missing manifest parent")?;
-        // A fragment has the same base even if it was explicitly included first.
-        let base = if self.fragments.as_deref() == Some(parent) {
-            parent.parent().context("missing config root")?
-        } else {
-            parent
-        }
-        .to_owned();
         self.active.push(path.clone());
         for pattern in &manifest.include {
             let origin = || format!("{} include {pattern:?}", path.display());
@@ -304,20 +293,19 @@ impl Loader {
                 .fragments
                 .as_ref()
                 .is_some_and(|dir| path == dir.with_file_name("config.local.toml"));
-            if local && missing_profile(&base, pattern).with_context(origin)? {
+            if local && missing_profile(base, pattern).with_context(origin)? {
                 eprintln!(
                     "warning: {}: ignoring missing profile {pattern:?}",
                     path.display()
                 );
                 continue;
             }
-            for child in includes(&base, pattern).with_context(origin)? {
-                self.visit(child).with_context(origin)?;
+            for child in includes(base, pattern).with_context(origin)? {
+                self.visit(base, child).with_context(origin)?;
             }
         }
         self.manifests.push(Loaded {
             origin: path,
-            base: base.clone(),
             manifest,
         });
         // Keep the entry active so an implicit fragment cannot include it back.
@@ -325,13 +313,13 @@ impl Loader {
             && let Some(dir) = &self.fragments
         {
             if dir.is_symlink() || dir.try_exists()? {
-                for fragment in includes(&base, "conf.d/*.toml").context("loading conf.d")? {
-                    self.visit(fragment)?;
+                for fragment in includes(base, "conf.d/*.toml").context("loading conf.d")? {
+                    self.visit(base, fragment)?;
                 }
             }
             let local = base.join("config.local.toml");
             if self.local_edit.is_some() || local.is_symlink() || local.try_exists()? {
-                self.visit(local)?;
+                self.visit(base, local)?;
             }
         }
         self.active.pop();
@@ -351,6 +339,7 @@ pub fn load_with_local(path: PathBuf, local: Option<Manifest>) -> Result<Vec<Loa
     if path.file_name().is_some_and(|n| n == "config.toml") {
         loader.fragments = Some(path.with_file_name("conf.d"));
     }
-    loader.visit(path)?;
+    let root = path.parent().context("missing configuration directory")?;
+    loader.visit(root, path.clone())?;
     Ok(loader.manifests)
 }

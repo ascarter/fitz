@@ -40,14 +40,14 @@ struct Tap {
 )]
 enum DnfSource {
     Copr { copr: String },
-    Repo(Descriptor),
+    Url { url: String },
+    File { file: String },
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Descriptor {
     url: String,
-    expected_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +147,7 @@ impl Resolver {
         &mut self,
         platform: Platform,
         origin: &Path,
+        root: &Path,
         packages: Packages,
         sources: Sources,
     ) -> Result<()> {
@@ -252,13 +253,22 @@ impl Resolver {
                     let at = location("sources.dnf", &id);
                     let request = match source {
                         DnfSource::Copr { copr } => Request::Copr(copr),
-                        DnfSource::Repo(spec) => Request::Repo(Repo {
+                        DnfSource::Url { url } => Request::Repo(Repo {
                             id: id.clone(),
-                            url: spec.url,
-                            expected_url: spec
-                                .expected_url
-                                .map(|url| url.replace("$basearch", ARCH)),
+                            source: RepoSource::Url(url),
                         }),
+                        DnfSource::File { file } => {
+                            let path = crate::config::relative(root, Path::new(&file))
+                                .with_context(|| at.clone())?;
+                            ensure!(
+                                path.is_file(),
+                                "{at}: expected regular repository file {file}"
+                            );
+                            Request::Repo(Repo {
+                                id: id.clone(),
+                                source: RepoSource::File(path),
+                            })
+                        }
                     };
                     self.record(&id, request, &at)?;
                 }
@@ -267,7 +277,6 @@ impl Resolver {
                     let remote = Remote {
                         name: name.clone(),
                         url: spec.url,
-                        expected_url: spec.expected_url,
                     };
                     self.record(&name, Request::Remote(remote), &at)?;
                 }
@@ -338,7 +347,13 @@ mod tests {
 
     fn load(r: &mut Resolver, platform: Platform, origin: &str, input: &str) -> Result<()> {
         let m: crate::config::Manifest = toml::from_str(input)?;
-        r.add(platform, Path::new(origin), m.packages, m.sources)
+        r.add(
+            platform,
+            Path::new(origin),
+            Path::new("."),
+            m.packages,
+            m.sources,
+        )
     }
 
     #[test]
@@ -357,7 +372,7 @@ mod tests {
             "@development-tools" = "latest"
             [sources.dnf]
             editor = { copr = "author/editor" }
-            vendor = { url = "https://example.test/repo", expected_url = "https://example.test/$basearch" }
+            vendor = { url = "https://example.test/repo" }
             [packages.flatpak]
             "org.signal.Signal" = {remote = "apps"}
             [sources.flatpak]
@@ -379,13 +394,8 @@ mod tests {
         assert_eq!(linux.dnf.groups, ["development-tools"]);
         assert_eq!(linux.dnf.copr, ["author/editor"]);
         assert_eq!(linux.dnf.repos.len(), 1);
-        assert_eq!(
-            linux.dnf.repos[0].expected_url,
-            Some(format!("https://example.test/{ARCH}"))
-        );
         assert_eq!(linux.flatpak.apps.len(), 1);
         assert_eq!(linux.flatpak.apps[0].id, "org.signal.Signal");
-        assert_eq!(linux.flatpak.remotes[0].expected_url, None);
     }
 
     #[test]

@@ -377,10 +377,8 @@ beta={}
 community={copr="team/editor"}
 [sources.dnf.vendor]
 url="https://example.org/vendor.repo"
-expected_url="https://example.org/packages"
 [sources.flatpak.apps]
 url="https://example.org/apps.flatpakrepo"
-expected_url="https://example.org/apps"
 [packages.flatpak]
 "org.example.Editor" = {remote="apps"}
 "#,
@@ -547,7 +545,7 @@ fn ignored_architecture_and_conflicting_source_definitions() {
     );
     h.put("dot files/fitz.toml", &manifest);
     h.simulated("fedora", "status", 0);
-    let declaration = "[sources.dnf.editor]\nexpected_url='https://example.org/r'\n";
+    let declaration = "[sources.dnf.editor]\n";
     h.put(
         "dot files/a.toml",
         &format!("{declaration}url='https://example.org/1.repo'"),
@@ -563,7 +561,7 @@ fn ignored_architecture_and_conflicting_source_definitions() {
 }
 
 #[test]
-fn native_arch_package_selection_and_repository_expansion() {
+fn native_arch_package_selection_and_repository_inspection() {
     let h = Home::new();
     let arch = env::consts::ARCH;
     let other = if arch == "aarch64" {
@@ -581,7 +579,6 @@ native={{arch="{arch}"}}
 foreign={{arch="{other}"}}
 [sources.dnf.repo]
 url="https://example.org/source.repo"
-expected_url="https://example.org/packages/$basearch"
 "#
         ),
     );
@@ -632,7 +629,6 @@ fn flatpak_only_never_runs_dnf_or_rpm() {
         r#"schema_version=1
 [sources.flatpak.apps]
 url="https://example.org/apps.flatpakrepo"
-expected_url="https://example.org/apps"
 [packages.flatpak]
 "org.example.Editor" = {remote="apps"}"#,
     );
@@ -691,18 +687,21 @@ demo = [
 }
 
 #[test]
-fn nested_includes_globs_are_lexical_local_and_unique() {
+fn nested_includes_and_sources_resolve_from_entry_root() {
     let h = Home::new();
     h.put(
         "dot files/fitz.toml",
         "include=['parts/*.toml','parts/b.toml']",
     );
     h.put("dot files/parts/.ignored.toml", "invalid");
-    h.put("dot files/parts/b.toml","include=['../shared.toml']\n[[files]]\nsource='../extras/skill'\ntarget='~/second'\nmode='link'");
+    h.put(
+        "dot files/parts/b.toml",
+        "include=['shared.toml']\n[[files]]\nsource='extras/skill'\ntarget='~/second'\nmode='link'",
+    );
     h.put("dot files/shared.toml", "[packages.brew]\nalpha='latest'");
     h.put(
         "dot files/parts/a.toml",
-        "[[files]]\nsource='../config/editor/init'\ntarget='~/first'\nmode='copy'",
+        "[[files]]\nsource='config/editor/init'\ntarget='~/first'\nmode='copy'",
     );
     let plan = h.simulated("mac", "plan", 0).0;
     assert!(plan.find("~/first").unwrap() < plan.find("~/second").unwrap());
@@ -720,15 +719,15 @@ fn nested_includes_globs_are_lexical_local_and_unique() {
 fn bad_includes_and_file_collisions_prevent_installation() {
     let h = Home::new();
     for (child, expected) in [
-        ("include=['../fitz.toml']", "circular include"),
+        ("include=['fitz.toml']", "circular include"),
         ("include=['missing.toml']", "missing.toml"),
         ("include=['**/*.toml']", "one '*'"),
         (
-            "[[files]]\nmode='link'\nsource='../extras/skill'\ntarget='~/out'",
+            "[[files]]\nmode='link'\nsource='extras/skill'\ntarget='~/out'",
             "collision",
         ),
         (
-            "[[files]]\nmode='link'\nsource='../extras/skill'\ntarget='~/out/sub'",
+            "[[files]]\nmode='link'\nsource='extras/skill'\ntarget='~/out/sub'",
             "overlapping",
         ),
         ("some_setting=true", "unknown field"),
@@ -967,8 +966,9 @@ fn font_families_deploy_once_and_refresh_only_on_fedora() {
         ("fedora", ".local/share/fonts", "Library/Fonts"),
     ] {
         let h = Home::new();
+        h.put("dot files/fitz.toml", "include=['profiles/fonts.toml']");
         h.put(
-            "dot files/fitz.toml",
+            "dot files/profiles/fonts.toml",
             "[fonts]\nA={source='a.zip'}\nB={source='b.zip'}",
         );
         archive(
@@ -1273,6 +1273,8 @@ fn failed_downloads_never_execute_and_installers_must_provide_the_command() {
     h.simulated("mac", "apply", 0);
     for invalid in [
         "url='http://bad'",
+        "url='https://test'\nupdate=[]",
+        "url='https://test'\nupdate=['bad command']",
         "url='https://test'\nshell='fish'",
         "url='https://test'\nenv={'bad-key'='value'}",
     ] {

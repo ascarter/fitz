@@ -1,4 +1,4 @@
-use crate::source::{fetch, https, needed, valid_endpoint, value};
+use crate::source::{fetch, https, needed, value};
 use crate::{
     model::{Flatpaks, Remote, Report, identifier},
     process::{available, query, run},
@@ -9,9 +9,7 @@ use std::{fs, process::Command};
 fn validate(f: &Flatpaks) -> Result<()> {
     for remote in &f.remotes {
         ensure!(
-            identifier(&remote.name)
-                && https(&remote.url)
-                && remote.expected_url.as_deref().is_none_or(https),
+            identifier(&remote.name) && https(&remote.url),
             "invalid Flatpak source {}",
             remote.name
         );
@@ -69,7 +67,7 @@ fn pending(f: &Flatpaks, installing: bool, r: &mut Report) -> Result<Flatpaks> {
                 .flat_map(|s| s.split(','))
                 .any(|s| matches!(s, "disabled" | "no-gpg-verify"));
             ensure!(
-                valid_endpoint(url, remote.expected_url.as_deref()) && !unsafe_options,
+                https(url) && !unsafe_options,
                 "review Flatpak remote {}",
                 remote.name
             );
@@ -98,16 +96,13 @@ fn pending(f: &Flatpaks, installing: bool, r: &mut Report) -> Result<Flatpaks> {
     Ok(todo)
 }
 
-fn validate_descriptor(text: &str, expected: Option<&str>) -> Result<()> {
+fn validate_descriptor(text: &str) -> Result<()> {
     let mut sections = text.lines().map(str::trim).filter(|s| s.starts_with('['));
     ensure!(
         sections.next() == Some("[Flatpak Repo]") && sections.next().is_none(),
         "invalid descriptor sections"
     );
-    ensure!(
-        valid_endpoint(value(text, "Url")?, expected),
-        "unexpected repository URL"
-    );
+    ensure!(https(value(text, "Url")?), "unexpected repository URL");
     ensure!(!value(text, "GPGKey")?.is_empty(), "empty GPGKey");
     Ok(())
 }
@@ -117,7 +112,7 @@ fn add_remote(remote: &Remote) -> Result<()> {
     let path = tmp.path().join("source.flatpakrepo");
     fetch(&remote.url, &path)?;
     let text = fs::read_to_string(&path)?;
-    validate_descriptor(&text, remote.expected_url.as_deref())
+    validate_descriptor(&text)
         .with_context(|| format!("unexpected Flatpak descriptor for {}", remote.name))?;
     run(Command::new("flatpak")
         .args(["remote-add", "--user", &remote.name])

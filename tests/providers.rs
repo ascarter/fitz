@@ -191,11 +191,11 @@ printf 'enabled = 1\npkg_gpgcheck = 1\nsslverify = 1\nbaseurl = https://example.
 }
 
 #[test]
-fn expected_url_enforces_origin_and_signatures_are_still_required() {
+fn flatpak_accepts_endpoint_changes_but_requires_signatures() {
     let s = Sandbox::new(
         r#"
 [sources.flatpak]
-apps={url="https://example.org/apps.flatpakrepo",expected_url="https://example.org/apps/"}
+apps={url="https://example.org/apps.flatpakrepo"}
 "#,
     );
     s.stub(
@@ -206,7 +206,7 @@ apps={url="https://example.org/apps.flatpakrepo",expected_url="https://example.o
         *) echo "$*" >> "$HOME/events" ;;
     esac"#,
     );
-    assert!(s.run("fedora/apply", 1).contains("review Flatpak remote"));
+    s.run("fedora/apply", 0);
     s.stub(
         "flatpak",
         r#"case "$1" in
@@ -216,7 +216,6 @@ apps={url="https://example.org/apps.flatpakrepo",expected_url="https://example.o
     );
     for descriptor in [
         "Url=https://example.org/apps",
-        "Url=https://example.org/wrong\nGPGKey=fake",
         "Url=http://example.org/apps\nGPGKey=fake",
     ] {
         s.stub(
@@ -236,14 +235,14 @@ fn dnf_rejects_unexpected_or_unverified_repo_before_enrollment() {
     let s = Sandbox::new(
         r#"
 [sources.dnf]
-editor={url="https://example.org/editor.repo",expected_url="https://example.org/editor"}
+editor={url="https://example.org/editor.repo"}
 "#,
     );
     s.stub("rpm", r#"printf 'dnf5-plugins\tnoarch\n'"#);
     s.stub("curl", r#"printf '[editor]\n' >"$9""#);
     s.stub("sudo", r#"echo "$*" >> "$HOME/events""#);
     for (base, signature, tls) in [
-        ("https://example.org/wrong", 1, 1),
+        ("http://example.org/editor", 1, 1),
         ("https://example.org/editor", 0, 1),
         ("https://example.org/editor", 1, 0),
     ] {
@@ -255,4 +254,54 @@ editor={url="https://example.org/editor.repo",expected_url="https://example.org/
         assert!(s.run("fedora/apply", 1).contains("review DNF"));
     }
     assert_eq!(s.events(), "");
+}
+
+#[test]
+fn local_repo_from_profile_is_staged_once_and_drift_blocks_apply() {
+    let s = Sandbox::new("include=['profiles/dev.toml']");
+    fs::create_dir(s.home.join("profiles")).unwrap();
+    fs::create_dir(s.home.join("repos")).unwrap();
+    let profile = s.home.join("profiles/dev.toml");
+    let descriptor = s.home.join("editor.repo");
+    let manifest = "[sources.dnf.editor]\nfile='editor.repo'";
+    fs::write(&profile, manifest).unwrap();
+    s.stub("rpm", "printf 'dnf5-plugins\\tnoarch\\n'");
+    s.stub(
+        "dnf",
+        r#"case "$1" in
+        --dump-main-config) echo "reposdir = $HOME/repos,/other"; exit 0 ;;
+        --dump-repo-config=editor) test -f "$HOME/repos/editor.repo" || exit 0 ;;
+        --setopt=reposdir=*) test -f "${1##*=}/editor.repo" ;;
+        *) exit 42 ;;
+    esac
+    printf 'enabled = 1\npkg_gpgcheck = 1\nsslverify = 1\nbaseurl = https://example.org/editor\n'"#,
+    );
+    s.stub(
+        "sudo",
+        r#"case "$2" in
+        config-manager) /bin/cp "${4#*=}" "$HOME/repos/editor.repo"; echo add >> "$HOME/events" ;;
+        makecache) ;;
+        *) exit 42 ;;
+    esac"#,
+    );
+    fs::write(&descriptor, "[other]\n").unwrap();
+    assert!(s.run("fedora/plan", 1).contains("invalid DNF descriptor"));
+    fs::write(
+        &descriptor,
+        "[editor]\nbaseurl=https://example.org/editor\n",
+    )
+    .unwrap();
+    assert!(s.run("fedora/plan", 0).contains("repo editor"));
+    assert_eq!(s.events(), "");
+    s.run("fedora/apply", 0);
+    s.run("fedora/apply", 0);
+    fs::write(s.home.join("repos/editor.repo"), "[editor]\n").unwrap();
+    assert!(s.run("fedora/apply", 1).contains("differs from"));
+    assert_eq!(s.events(), "add\n");
+    fs::write(
+        profile,
+        format!("{manifest}\nurl='https://example.org/editor.repo'"),
+    )
+    .unwrap();
+    s.run("fedora/plan", 1);
 }

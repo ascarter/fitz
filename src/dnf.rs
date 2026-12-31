@@ -2,7 +2,7 @@
 //! Inspection never fetches metadata or invokes sudo.
 use crate::source::{fetch, https, needed, valid_endpoint, value};
 use crate::{
-    model::{Dnf, Repo, Report, SigningKey, identifier},
+    model::{Dnf, Repo, RepoSource, Report, SigningKey, identifier},
     process::{available, capture, digest, query, run},
 };
 use anyhow::{Context, Result, ensure};
@@ -19,7 +19,7 @@ fn validate(f: &Dnf) -> Result<()> {
     }
     for r in &f.repos {
         ensure!(
-            identifier(&r.id) && https(&r.url) && r.expected_url.as_deref().is_none_or(https),
+            identifier(&r.id) && !matches!(&r.source, RepoSource::Url(url) if !https(url)),
             "invalid DNF source {}",
             r.id
         );
@@ -111,12 +111,7 @@ fn pending(f: &Dnf, report: &mut Report) -> Result<Dnf> {
     // Source enrollment may require a separate plugin transaction.
     let mut sources = Report::default();
     for repo in &f.repos {
-        if needed(
-            &mut sources,
-            repo_present(&repo.id, repo.expected_url.as_deref(), None)?,
-            "repo",
-            &repo.id,
-        ) {
+        if needed(&mut sources, repo_installed(repo)?, "repo", &repo.id) {
             todo.repos.push(repo.clone())
         }
     }
@@ -196,30 +191,66 @@ fn dnf() -> Command {
     cmd.arg("dnf");
     cmd
 }
-fn add_repo(repo: &Repo) -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let path = tmp.path().join(format!("{}.repo", repo.id));
-    fetch(&repo.url, &path)?;
-    let contents = fs::read_to_string(&path)?;
+fn repo_installed(repo: &Repo) -> Result<bool> {
+    let present = repo_present(&repo.id, None, None)?;
+    if let RepoSource::File(source) = &repo.source {
+        let contents = fs::read_to_string(source).with_context(|| source.display().to_string())?;
+        let config = query(Command::new("dnf").arg("--dump-main-config"))?;
+        let dir = value(&config, "reposdir")?
+            .split(',')
+            .next()
+            .unwrap()
+            .trim();
+        ensure!(Path::new(dir).is_absolute(), "invalid DNF reposdir");
+        let installed = Path::new(dir).join(format!("{}.repo", repo.id));
+        if present || installed.try_exists()? || installed.is_symlink() {
+            ensure!(
+                present
+                    && !installed.is_symlink()
+                    && installed.is_file()
+                    && fs::read_to_string(&installed)? == contents,
+                "review DNF repository {}: {} differs from {}",
+                repo.id,
+                installed.display(),
+                source.display()
+            );
+        } else {
+            let tmp = tempfile::tempdir()?;
+            fs::write(tmp.path().join(format!("{}.repo", repo.id)), &contents)?;
+            validate_descriptor(repo, tmp.path(), &contents)?;
+        }
+    }
+    Ok(present)
+}
+
+fn validate_descriptor(repo: &Repo, dir: &Path, contents: &str) -> Result<()> {
     let sections = contents
         .lines()
         .map(str::trim)
         .filter(|s| s.starts_with('['))
         .collect::<Vec<_>>();
     ensure!(
-        sections == [format!("[{}]", repo.id)]
-            && repo_present(&repo.id, repo.expected_url.as_deref(), Some(tmp.path()))?,
+        sections == [format!("[{}]", repo.id)] && repo_present(&repo.id, None, Some(dir))?,
         "invalid DNF descriptor {}",
         repo.id
     );
+    Ok(())
+}
+
+fn add_repo(repo: &Repo) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join(format!("{}.repo", repo.id));
+    match &repo.source {
+        RepoSource::Url(url) => fetch(url, &path)?,
+        RepoSource::File(source) => {
+            fs::copy(source, &path)?;
+        }
+    }
+    validate_descriptor(repo, tmp.path(), &fs::read_to_string(&path)?)?;
     run(dnf()
         .args(["config-manager", "addrepo"])
         .arg(format!("--from-repofile={}", path.display())))?;
-    ensure!(
-        repo_present(&repo.id, repo.expected_url.as_deref(), None)?,
-        "repository {} not enabled",
-        repo.id
-    );
+    ensure!(repo_installed(repo)?, "repository {} not enabled", repo.id);
     Ok(())
 }
 // Use a private GnuPG home for binary keys and multi-key vendor bundles.

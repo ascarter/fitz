@@ -80,12 +80,16 @@ pub struct Flatpaks {
     pub apps: Vec<Flatpak>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
     pub id: String,
-    pub url: String,
-    pub expected_url: Option<String>,
+    pub source: RepoSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepoSource {
+    Url(String),
+    File(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -108,7 +112,6 @@ pub struct Rpm {
 pub struct Remote {
     pub name: String,
     pub url: String,
-    pub expected_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
